@@ -1,0 +1,13 @@
+schema_version: "1.1"
+name: improve-existing-cosine-matcher
+expected_outcome: |
+  A ready-to-run project for the server: the role list ingested with its alternative
+  names as synonyms, a configuration that uses OpenAI embeddings through an
+  environment variable (no key requested or written anywhere), department passed as
+  context, and a judge or review step proposed for the expensive mistakes. The fixed
+  0.8 threshold is replaced by a plan to label a sample, measure, and calibrate. The
+  hand-over lists the exact commands to run on the server and the decisions that
+  remain with the user (precision target, who labels, whether titles with no role
+  are allowed).
+context:
+  scaffold_script: place-files.sh

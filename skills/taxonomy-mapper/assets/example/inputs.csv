@@ -1,0 +1,13 @@
+row_id,skill_text,source_sentence
+1,python,"5 years of python and django on the backend"
+2,Machine Learning,"Built machine learning models for churn"
+3,building dashboards in Tableau,"Responsible for building dashboards in Tableau for the sales team"
+4,leading a team of 8,"Promoted to manager, leading a team of 8 engineers"
+5,JS,"Front-end work in JS and React"
+6,text mining,"Applied text mining to customer reviews"
+7,scrum master,"Certified scrum master for two product teams"
+8,forklift driving,"Licensed for forklift driving in the warehouse"
+9,writing user manuals,"Writing user manuals for the hardware products"
+10,ETL pipelines,"Maintained ETL pipelines in Airflow"
+11,python,"Scripting in python for automation"
+12,Java,"Enterprise applications in Java and Spring"

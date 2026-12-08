@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt qdrant-client chromadb anthropic
+      - name: Run tests
+        run: python -m pytest
+
+  pgvector:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt "psycopg[binary]"
+      - name: Run store tests against PostgreSQL + pgvector
+        env:
+          TAXOMAP_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: python -m pytest tests/test_stores.py
+
+  local-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt fastembed
+      - name: Run the provider tests with a real small local model (downloads about 70 MB)
+        run: python -m pytest tests/test_providers.py
+
+  skill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Validate SKILL.md against the Agent Skills specification
+        run: uvx --from skills-ref agentskills validate skills/taxonomy-mapper
+      - name: Run the bundled example end to end (no keys, no network models)
+        run: |
+          T=skills/taxonomy-mapper/scripts/taxomap.py
+          E=skills/taxonomy-mapper/assets/example
+          uv run $T init --dir /tmp/demo
+          uv run $T ingest -c /tmp/demo --source $E/taxonomy.csv --id-col code --label-col name \
+            --synonyms-col alt_names --definition-col description --parent-col parent_code
+          uv run $T index -c /tmp/demo
+          uv run $T eval -c /tmp/demo --gold $E/gold.csv
+          uv run $T tune -c /tmp/demo --gold $E/gold.csv
+          uv run $T map -c /tmp/demo --input $E/inputs.csv --column skill_text --context-column source_sentence
+          uv run $T status -c /tmp/demo

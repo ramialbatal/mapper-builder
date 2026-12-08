@@ -1,0 +1,66 @@
+# taxomap.yaml: one file describes the whole mapping project.
+# Paths are relative to this file. Credentials never go in here: only the NAME
+# of an environment variable (set it in your shell or in a .env file next to
+# this one, and keep .env out of version control).
+# Every key and its default: references/config-reference.md
+
+version: 1
+
+taxonomy:
+  path: taxonomy.jsonl        # written by `taxomap.py ingest`
+  name: null                  # e.g. "ESCO skills"; shown to the judge and in reports
+  version: null               # e.g. "1.2.0"; recorded in the index manifest
+  targets: all                # all | leaves | {levels: [3, 4]}  (which concepts may be returned)
+
+representation:
+  mode: multi                 # multi: one vector per label and synonym + one for the full card
+                              # single: one vector per concept
+  include: [label, synonyms, definition, path]
+
+embedding:
+  # Pick ONE block from references/embedding-models.md and paste it here.
+  # The offline baseline below works with no key and no download, but it only
+  # compares spelling. Use it to smoke-test the pipeline, not for real mappings.
+  provider: hashing
+
+store:
+  backend: local              # local | qdrant | pgvector | pinecone | chroma
+  path: index                 # folder for the index files and the manifest
+
+retrieval:
+  metric: cosine              # cosine | dot | euclidean
+  top_k: 50                   # candidates kept after retrieval
+  exact_match: true           # a string equal to a label/synonym is answered without a model
+  aliases: aliases.csv        # human-confirmed mappings (text, context, concept_id), checked before anything else
+  hybrid:
+    enabled: true             # fuse embedding ranks with BM25 keyword ranks
+    keyword_weight: 0.3       # keyword vote next to the embedding vote (1.0); change only if `eval` says so
+
+rerank:
+  enabled: false
+  # provider: cohere | voyage | jina | tei | cross-encoder
+  # model: ...
+  # api_key_env: ...
+  top_n: 25                   # how many retrieval candidates the reranker re-scores
+
+judge:
+  enabled: false
+  # provider: anthropic | openai-compatible | agent
+  # model: ...
+  top_n: 10                   # how many candidates the judge sees
+  when: always                # always | ambiguous (ambiguous needs calibrated thresholds)
+  auto_accept: [high]         # judge confidence levels that are accepted without review
+  guidance: null              # domain rules for the judge, in plain language
+
+decision:
+  # Leave null and let `taxomap.py tune` calibrate these on your gold set.
+  accept_threshold: null
+  reject_threshold: null
+  min_margin: null
+
+output:
+  alternatives: 3             # runner-up candidates written next to each match
+  sssom:
+    enabled: false            # also write mappings.sssom.tsv (the standard mapping exchange format)
+    # prefix: ESCO                                    # short name for the taxonomy's ids
+    # uri_prefix: http://data.europa.eu/esco/skill/   # URL that, followed by an id, identifies a concept

@@ -1,0 +1,31 @@
+role_id,role_name,family,also_called
+R-101,Software Engineer,Engineering,Developer; Programmer; SWE
+R-102,Senior Software Engineer,Engineering,Senior Developer; Sr. SWE
+R-103,Engineering Manager,Engineering,Dev Manager; Software Development Manager
+R-104,Site Reliability Engineer,Engineering,SRE; Production Engineer
+R-105,Data Engineer,Data,ETL Developer; Data Pipeline Engineer
+R-106,Data Scientist,Data,ML Scientist
+R-107,Data Analyst,Data,Business Intelligence Analyst; BI Analyst
+R-108,Machine Learning Engineer,Data,ML Engineer; MLE
+R-109,Product Manager,Product,PM; Product Owner
+R-110,Product Designer,Product,UX Designer; UI/UX Designer
+R-111,UX Researcher,Product,User Researcher
+R-112,Account Executive,Sales,AE; Sales Executive
+R-113,Sales Development Representative,Sales,SDR; Business Development Representative; BDR
+R-114,Customer Success Manager,Sales,CSM; Client Success Manager
+R-115,Solutions Engineer,Sales,Sales Engineer; Pre-sales Engineer
+R-116,Marketing Manager,Marketing,
+R-117,Content Marketer,Marketing,Content Writer; Copywriter
+R-118,Growth Marketer,Marketing,Performance Marketer; Demand Generation Manager
+R-119,Recruiter,People,Talent Acquisition Partner; Talent Partner
+R-120,HR Business Partner,People,HRBP; People Partner
+R-121,Financial Analyst,Finance,FP&A Analyst
+R-122,Accountant,Finance,Bookkeeper
+R-123,Controller,Finance,Financial Controller
+R-124,Legal Counsel,Legal,Attorney; Lawyer; In-house Counsel
+R-125,Office Manager,Operations,Workplace Manager
+R-126,IT Support Specialist,Operations,Help Desk Technician; IT Helpdesk
+R-127,Security Engineer,Engineering,InfoSec Engineer; Application Security Engineer
+R-128,QA Engineer,Engineering,Test Engineer; SDET; Quality Assurance Engineer
+R-129,Technical Writer,Product,Documentation Specialist
+R-130,Program Manager,Operations,Technical Program Manager; TPM

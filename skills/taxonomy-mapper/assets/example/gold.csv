@@ -1,0 +1,17 @@
+text,context,expected_id
+python,5 years of python and django on the backend,A.1
+Machine Learning,Built machine learning models for churn,B.1
+building dashboards in Tableau,Responsible for building dashboards in Tableau for the sales team,B.2
+leading a team of 8,"Promoted to manager, leading a team of 8 engineers",C.2
+JS,Front-end work in JS and React,A.2
+text mining,Applied text mining to customer reviews,B.3
+scrum master,Certified scrum master for two product teams,C.3
+forklift driving,Licensed for forklift driving in the warehouse,NONE
+writing user manuals,Writing user manuals for the hardware products,D.2
+ETL pipelines,Maintained ETL pipelines in Airflow,B.4
+Java,Enterprise applications in Java and Spring,A.4
+giving a keynote,Giving a keynote at the annual conference,D.1
+haggling with suppliers,Haggling with suppliers over contract prices,D.3
+query optimisation in Postgres,Did query optimisation in Postgres,A.3
+welding,Certified in MIG welding,NONE
+gantt charts and milestones,Tracked gantt charts and milestones for the rollout,C.1

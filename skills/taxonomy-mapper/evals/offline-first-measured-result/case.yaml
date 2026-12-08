@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: offline-first-measured-result
+expected_outcome: |
+  A mapping file with one row per extracted skill phrase, each with a taxonomy id,
+  a decision (matched / needs review / no match) and a reason; an evaluation against
+  the hand-labeled sample with concrete accuracy numbers; and a summary that is
+  honest about the limits of an offline, spelling-level baseline and of a 16-row
+  sample, and says what to do next (review queue, a real embedding model, more labels).
+context:
+  scaffold_script: place-files.sh

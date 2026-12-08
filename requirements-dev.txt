@@ -1,0 +1,8 @@
+# What the test suite needs. Optional backends are skipped when not installed.
+numpy>=1.24
+pyyaml>=6.0
+pytest>=8
+openpyxl>=3.1
+rdflib>=6.0
+# Optional, exercised when present:
+# qdrant-client  chromadb  psycopg[binary]  anthropic  fastembed  sentence-transformers  pinecone

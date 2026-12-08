@@ -1,0 +1,26 @@
+employee_id,job_title,department
+E0012,Sr. Backend Dev,Platform
+E0031,Staff SWE (Payments),Payments
+E0044,Ninja Rockstar Developer,Growth
+E0057,BI Analyst II,Finance Systems
+E0063,Head of People,HR
+E0070,Talent Partner - Tech,HR
+E0088,PM,Core Product
+E0091,PM,PMO
+E0102,Customer Success Mgr,Enterprise
+E0115,Pre-Sales Engineer,Sales EMEA
+E0121,SDET,Quality
+E0137,Kubernetes platform engineer,Infrastructure
+E0140,ML Eng,Search
+E0152,Chief of Staff,Exec
+E0166,Bookkeeper (part-time),Finance
+E0171,Demand Gen Manager,Marketing
+E0180,UI/UX Designer,Design
+E0193,Help desk tech,IT
+E0204,Barista,Workplace
+E0219,AppSec Engineer,Security
+E0225,FP&A Analyst,Finance
+E0238,Receptionist / Office Manager,Workplace
+E0241,VP Engineering,Engineering
+E0256,Documentation Specialist,Developer Experience
+E0262,Analytics Engineer,Data Platform

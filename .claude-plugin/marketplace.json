@@ -1,0 +1,19 @@
+{
+  "name": "taxonomy-mapper",
+  "owner": {
+    "name": "ramialbatal",
+    "url": "https://github.com/ramialbatal"
+  },
+  "metadata": {
+    "description": "Agent skill for mapping free text onto taxonomies, ontologies and code lists."
+  },
+  "plugins": [
+    {
+      "name": "taxonomy-mapper",
+      "source": "./",
+      "description": "Map free-text strings onto a standard taxonomy, ontology or code list with embeddings, an optional reranker and an optional LLM judge. Guided setup, evaluation on a gold set, calibrated thresholds and a review loop.",
+      "category": "data",
+      "keywords": ["taxonomy", "ontology", "entity-linking", "embeddings", "reranking", "llm-judge"]
+    }
+  ]
+}

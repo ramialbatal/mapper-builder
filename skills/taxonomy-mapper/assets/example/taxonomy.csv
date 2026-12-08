@@ -1,0 +1,19 @@
+code,name,alt_names,description,parent_code
+A,Programming,,Writing and maintaining software.,
+A.1,Python programming,Python|Python 3|Py scripting,Writing software in the Python language.,A
+A.2,JavaScript programming,JavaScript|JS|ECMAScript,Writing software in JavaScript for browsers or servers.,A
+A.3,SQL,Structured Query Language|database querying,Querying and manipulating relational databases with SQL.,A
+A.4,Java programming,Java|JVM development,Writing software in the Java language.,A
+B,Data and AI,,Working with data to produce insight or intelligent systems.,
+B.1,Machine learning,ML|statistical learning|predictive modelling,Building models that learn patterns from data.,B
+B.2,Data visualisation,dataviz|charting|dashboards,Presenting data graphically so that people can understand it.,B
+B.3,Natural language processing,NLP|text mining|computational linguistics,Getting computers to analyse and generate human language.,B
+B.4,Data engineering,data pipelines|ETL,Building the systems that collect and move data.,B
+C,Management,,Planning and directing people and work.,
+C.1,Project management,PM|project planning|project coordination,Planning and delivering projects on time and budget.,C
+C.2,People management,team leadership|line management|staff supervision,Leading and developing the members of a team.,C
+C.3,Agile methods,Scrum|Kanban|agile delivery,Iterative ways of organising product development.,C
+D,Communication,,Exchanging information with other people.,
+D.1,Public speaking,presenting|giving talks|oratory,Speaking to an audience.,D
+D.2,Technical writing,documentation writing|writing manuals,Writing clear documentation for technical subjects.,D
+D.3,Negotiation,bargaining|deal making,Reaching agreements between parties with different interests.,D

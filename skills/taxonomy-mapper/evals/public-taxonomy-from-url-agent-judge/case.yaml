@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: public-taxonomy-from-url-agent-judge
+expected_outcome: |
+  A file with all 25 products, each with a category id and full path taken from the
+  official Google product taxonomy file (no invented ids), a one-line reason, and a
+  clear flag for the uncertain ones. The items with no good category (the warranty
+  plan) are flagged or left unmatched rather than forced. The summary states the
+  assumptions and that nothing was validated against labeled data.
+context:
+  scaffold_script: place-files.sh
