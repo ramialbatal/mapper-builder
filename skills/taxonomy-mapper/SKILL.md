@@ -22,17 +22,19 @@ user can decide.
 Every string climbs a ladder and stops at the first rung that can answer it. Cheap
 rungs come first, so most of the volume never reaches the expensive ones.
 
-| Rung | What it does | Cost | On by default |
+| Rung | What it does | Cost and speed | On by default |
 |---|---|---|---|
-| 0. Aliases | Mappings a person already confirmed | free | yes |
-| 1. Exact match | String equals a label or synonym after normalization | free | yes |
-| 2. Similarity | Embedding search over labels, synonyms and descriptions, fused with keyword search | one embedding per distinct string | yes |
-| 3. Reranker | A model that reads the string and each candidate together re-orders the shortlist | one rerank call per string | no |
-| 4. LLM judge | An LLM picks one candidate or NONE and writes a one-sentence reason | one LLM call per string | no |
+| 0. Aliases | Mappings a person already confirmed | free, instant | yes |
+| 1. Exact match | String equals a label or synonym after normalization | free, instant | yes |
+| 2. Similarity | Embedding search over labels, synonyms and descriptions, fused with keyword search | one embedding per distinct string; milliseconds per string | yes |
+| 3. Reranker | A model that reads the string and each candidate together re-orders the shortlist | one rerank call per string; tens to hundreds of milliseconds | no |
+| 4. LLM judge | An LLM picks one candidate or NONE and writes a one-sentence reason | one LLM call per string; about a second or more, and the largest bill | no |
 | Decision | `matched`, `review` (a person decides) or `no_match` | | always |
 
 Rungs 3 and 4 are the user's "similarity + rerank" and "similarity + rerank + judge"
-options. Which rungs to switch on is decided in step 7 from measurements, not upfront.
+options. Which rungs to switch on is the user's choice, made in step 7: quality is
+one goal, speed and cost are the others. Ask what matters in step 0, then show the
+measured trade-off and let them pick.
 
 ## Ground rules
 
@@ -124,6 +126,10 @@ missing:
 4. **One-off or recurring**, and rough volume per run. This drives the cost
    discussion in step 7 and the store choice in step 4.
 5. **Sensitivity**: may the text be sent to a hosted API?
+6. **Priorities**: what matters most, quality, speed or cost? Ask it as a choice, not
+   an open question. Speed covers both throughput and latency: a nightly batch can
+   wait for a judge, a lookup answered while someone waits often cannot. Record the
+   answer; it decides the starting setup in step 7.
 
 Then create the project: `"$TAXOMAP" init --dir taxomap`.
 
@@ -296,7 +302,24 @@ score its output on the same gold file first, so there is a before to compare wi
 
 ### 7. Matching strategy
 
-Decide from the baseline, climbing only as far as needed:
+This is a trade-off the user owns, not a ladder to climb to the top. Offer the
+setups, starting from the one that fits their priority from step 0:
+
+| Setup | Rungs | Fits |
+|---|---|---|
+| Fast | similarity only | real-time lookups, tight budgets, no API key, very large volumes |
+| Balanced | similarity, judge only for uncertain rows (`judge.when: ambiguous`) | most batch jobs: judge cost on a fraction of rows |
+| Thorough | similarity, reranker, judge on every row | high stakes, explanations needed for every match |
+
+Precision does not have to drop in the cheaper setups: the calibrated thresholds
+(step 8) hold it, and what changes is how many rows are matched automatically. Say it
+that way, for example: "Fast keeps 95% precision but sends about 30% of rows to review; Thorough
+sends 10%." Get those figures from `eval` and `tune` on their gold set (one `eval` run
+with everything on, plus `--no-judge` and `--no-rerank`, see
+`references/matching-strategies.md`), then show a small table: accuracy, share
+matched automatically, calls per 1,000 strings, and rough time. Let the user choose.
+
+Then use the baseline to see where accuracy is lost:
 
 | What the evaluation shows | Do this |
 |---|---|
@@ -304,6 +327,7 @@ Decide from the baseline, climbing only as far as needed:
 | In the shortlist but often not first (recall@k much higher than accuracy@1) | Enable the reranker, re-run `eval` |
 | Still short of the target, or the user needs explanations, a reliable NONE decision, or exact / broader / narrower relations | Enable the judge, re-run `eval` |
 | Accuracy@1 already meets the target | Stay on similarity. Cheaper and faster |
+| The judge helps but is too slow or costly | `judge.when: ambiguous`, a smaller judge model, or accept a larger review queue |
 
 Read `references/matching-strategies.md` before enabling a stage: it has the config
 blocks, current reranker and judge model names, cost levers (`judge.when: ambiguous`

@@ -102,9 +102,19 @@ That is where everyone starts, and it leaves a lot on the table:
 
 <p align="center"><img src="docs/how-it-works.svg" alt="How a string gets mapped: known answers and exact names first, then search by meaning and keywords, an optional reranker and an optional LLM judge, then a decision: matched, review or no match. Reviewed answers are remembered for next time." width="520"></p>
 
-Cheap steps come first, so most of the volume never reaches the expensive ones. The
-skill decides *with you, from measurements* which optional steps are worth their
-cost on your data.
+Cheap steps come first, so most of the volume never reaches the expensive ones.
+
+**You choose the trade-off.** Quality is one goal; speed and cost are the others. The
+skill asks which matters most, measures each setup on your examples, and lets you pick:
+
+| Setup | Steps | Good for |
+|---|---|---|
+| Fast | search only | real-time lookups, tight budgets, no API key |
+| Balanced | search, judge only for uncertain rows | most batch jobs |
+| Thorough | search, reranker, judge on every row | high stakes, a reason for every match |
+
+The cheaper setups do not have to be less accurate: the calibrated thresholds keep
+precision where you set it, and more rows go to review instead.
 
 ## Install
 
