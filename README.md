@@ -113,6 +113,7 @@ trade-off of each option, and builds what you pick:
 | Which vector store? | A local file for most lists vs a database you already run |
 | Reranker: yes or no? | Better order of candidates vs a little more time per string |
 | LLM judge: no, only for unsure rows, or every row? | Best accuracy and a reason per match vs about a second and one paid call per string |
+| How many candidates should each step see? (it suggests numbers for your list's size) | A better chance the right entry is in the list vs more time and tokens |
 
 It shows measured numbers on your own examples to help you decide, but it never
 switches a step on by itself. Skipping the judge does not have to lower accuracy:

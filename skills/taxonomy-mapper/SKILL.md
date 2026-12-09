@@ -99,7 +99,7 @@ before moving on: later steps assume the earlier ones are sound.
 - [ ] 4. Vector store and similarity metric
 - [ ] 5. Build the index and smoke-test it
 - [ ] 6. Gold set and baseline evaluation
-- [ ] 7. Reranker and judge: ask the user, yes or no to each
+- [ ] 7. Reranker and judge: ask the user, yes or no to each, and how many candidates each sees
 - [ ] 8. Calibrate the accept / review / reject thresholds
 - [ ] 9. Run the mapping, review, learn
 - [ ] 10. Hand over
@@ -327,16 +327,31 @@ improve the representation (step 2), the model (step 3) or `retrieval.top_k` fir
 Say this too: the thresholds in step 8 keep precision at the level the user sets in
 every option; skipping the judge mainly means more rows go to review.
 
+**How many candidates should each step see?** Ask if they chose a reranker or a judge:
+`retrieval.top_k` (search keeps), `rerank.top_n`, `judge.top_n`. A longer list makes it
+likelier the right entry is in it, but reranking slows, each judge candidate adds
+about 150 to 250 tokens per call, and too many near-identical options confuse the
+judge. Recommend from the taxonomy size and the task; the user sets them:
+
+| Situation | `top_k` | `rerank.top_n` | `judge.top_n` |
+|---|---|---|---|
+| Fewer than about 50 entries | all | all | all |
+| Up to a few thousand entries, distinct names | 50 | 25 | 10 |
+| Tens of thousands of entries, or deep trees with many similar siblings | 100 | 50 | 15 to 20 |
+| Short or ambiguous strings, or a weak or keyword-only embedding | 100 | 50 | 20 to 30 |
+| Long descriptive strings matched to clearly different entries | 30 | 20 | 5 |
+
+Check with `eval`, which reports recall at several cut-offs: show where it stops
+rising; the judge's number belongs at or just past it.
+
 After each change, run `eval` again and show the before and after: accuracy, share
-matched automatically, calls per 1,000 strings, rough time. The user decides whether
-to keep the change. If they ask what you would do, answer, then let them choose.
+matched automatically, calls per 1,000 strings, rough time, and the cost at their
+volume. The user decides whether to keep it; if asked, give your view first.
 
 Read `references/matching-strategies.md` before enabling a stage: it has the config
 blocks, current reranker and judge model names, cost levers (`judge.when: ambiguous`
 calls the judge only for uncertain rows), and how to give the judge domain rules.
 
-Tell the user the cost in their terms: calls per distinct string, multiplied by
-their volume.
 
 **No LLM API key? You can be the judge.** With `judge.provider: agent` the engine
 writes `judge_tasks.jsonl` and `judge_instructions.md` into the run folder instead of
