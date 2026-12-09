@@ -8,6 +8,7 @@ often it is right.**
 <sub>Also called: entity normalization, entity linking, code mapping, ontology matching, record standardization.</sub>
 
 [![CI](https://github.com/ramialbatal/taxonomy-mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/ramialbatal/taxonomy-mapper/actions/workflows/ci.yml)
+[![skills.sh](https://skills.sh/b/ramialbatal/taxonomy-mapper)](https://skills.sh/ramialbatal/taxonomy-mapper)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-4b6bfb)](https://agentskills.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
