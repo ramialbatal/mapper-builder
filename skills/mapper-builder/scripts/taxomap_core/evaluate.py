@@ -369,7 +369,10 @@ def _notes(n: int, n_none: int, stages: dict[str, Any], final: dict[str, Any], m
                 "unless a reranker or judge follows (they benefit from the wider candidate pool)."
             )
     if not mapper.calibrated and not mapper.stages["judge"]:
-        notes.append("Thresholds are not calibrated: only alias and exact matches are auto-accepted so far. Run `taxomap.py tune`.")
+        notes.append(
+            "Thresholds are not calibrated: besides alias and exact matches, only rows where the search methods "
+            "clearly agree are accepted (estimated). Run `taxomap.py tune` on these examples to set a measured bar."
+        )
     precision = final["auto_match_precision"]
     if precision is not None and precision < 0.9 and final["auto_matched"] >= 10:
         notes.append(

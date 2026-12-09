@@ -4,7 +4,7 @@ description: Builds a mapper, a small reusable skill that takes any text and ret
 license: MIT
 compatibility: Requires Python 3.9+ and a shell (the default local models need 3.10+). Core dependencies are numpy and pyyaml (resolved automatically with uv, or pip install). Network access is needed only for the one-time download of local models, for online models, vector databases or taxonomy URLs.
 metadata:
-  version: "0.3.2"
+  version: "0.3.3"
 ---
 
 # Mapper Builder

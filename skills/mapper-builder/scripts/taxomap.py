@@ -361,7 +361,7 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
     project = config.root.resolve()
     concepts = sum(1 for _ in open(config.taxonomy_path, encoding="utf-8"))
     taxonomy = config["taxonomy"]["name"] or project.name
-    name = args.name or "map-to-" + (re.sub(r"[^a-z0-9]+", "-", taxonomy.lower()).strip("-")[:40] or "taxonomy")
+    name = args.name or "map-to-" + (re.sub(r"[^a-z0-9]+", "-", re.sub(r"[^a-z0-9\s]", "", taxonomy.lower())).strip("-")[:40] or "taxonomy")
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 64:
         raise TaxomapError("--name must be lowercase letters, digits and single hyphens (at most 64 characters).")
     packages = required_packages(config)

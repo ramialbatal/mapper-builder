@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.3
+
+Found while testing a mapper on 336 skill texts against O*NET Skills and Knowledge.
+
+- `eval` no longer says that only exact matches are accepted before calibration;
+  it describes the estimated acceptance that actually runs.
+- Exported skill names drop punctuation inside words (`O*NET` → `map-to-onet-...`,
+  not `map-to-o-net-...`).
+
 ## 0.3.2
 
 Leaner code, same behaviour (about 200 lines fewer).
