@@ -104,17 +104,19 @@ That is where everyone starts, and it leaves a lot on the table:
 
 Cheap steps come first, so most of the volume never reaches the expensive ones.
 
-**You choose the trade-off.** Quality is one goal; speed and cost are the others. The
-skill asks which matters most, measures each setup on your examples, and lets you pick:
+**You make every choice.** The skill asks, one question at a time, with a line on the
+trade-off of each option, and builds what you pick:
 
-| Setup | Steps | Good for |
-|---|---|---|
-| Fast | search only | real-time lookups, tight budgets, no API key |
-| Balanced | search, judge only for uncertain rows | most batch jobs |
-| Thorough | search, reranker, judge on every row | high stakes, a reason for every match |
+| It asks | The trade-off it explains |
+|---|---|
+| Embeddings: API or local model? | Quality and no setup vs free, private, runs on your laptop |
+| Which vector store? | A local file for most lists vs a database you already run |
+| Reranker: yes or no? | Better order of candidates vs a little more time per string |
+| LLM judge: no, only for unsure rows, or every row? | Best accuracy and a reason per match vs about a second and one paid call per string |
 
-The cheaper setups do not have to be less accurate: the calibrated thresholds keep
-precision where you set it, and more rows go to review instead.
+It shows measured numbers on your own examples to help you decide, but it never
+switches a step on by itself. Skipping the judge does not have to lower accuracy:
+the tuned thresholds keep it where you set it, and more rows go to review instead.
 
 ## Install
 

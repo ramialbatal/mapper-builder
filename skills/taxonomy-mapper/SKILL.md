@@ -32,9 +32,7 @@ rungs come first, so most of the volume never reaches the expensive ones.
 | Decision | `matched`, `review` (a person decides) or `no_match` | | always |
 
 Rungs 3 and 4 are the user's "similarity + rerank" and "similarity + rerank + judge"
-options. Which rungs to switch on is the user's choice, made in step 7: quality is
-one goal, speed and cost are the others. Ask what matters in step 0, then show the
-measured trade-off and let them pick.
+options. Whether to use them is the user's decision, asked directly in step 7.
 
 ## Ground rules
 
@@ -44,6 +42,11 @@ These exist because each one prevents a common way this kind of project goes wro
   with the model, the taxonomy and the kind of text. So the engine refuses to
   auto-accept similarity matches until thresholds are calibrated on labeled examples,
   and every "should we add a reranker / a judge" question is answered by `eval`.
+- **The user makes every choice.** Embedding API or local model, which store,
+  reranker or not, judge or not: ask each as a direct question with a one-line
+  trade-off per option, and do what they pick. Do not infer the pipeline from their
+  goals and do not switch a component on or off without asking. Your recommendation
+  and your measurements are input to their decision, not a substitute for it.
 - **One decision at a time, with a recommendation.** Ask the question for the current
   step only, offer two to four options, say which one you recommend and why in one
   sentence. Use the structured question tool if the harness has one. A wall of twelve
@@ -96,7 +99,7 @@ before moving on: later steps assume the earlier ones are sound.
 - [ ] 4. Vector store and similarity metric
 - [ ] 5. Build the index and smoke-test it
 - [ ] 6. Gold set and baseline evaluation
-- [ ] 7. Matching strategy: similarity only, + reranker, + judge
+- [ ] 7. Reranker and judge: ask the user, yes or no to each
 - [ ] 8. Calibrate the accept / review / reject thresholds
 - [ ] 9. Run the mapping, review, learn
 - [ ] 10. Hand over
@@ -126,10 +129,6 @@ missing:
 4. **One-off or recurring**, and rough volume per run. This drives the cost
    discussion in step 7 and the store choice in step 4.
 5. **Sensitivity**: may the text be sent to a hosted API?
-6. **Priorities**: what matters most, quality, speed or cost? Ask it as a choice, not
-   an open question. Speed covers both throughput and latency: a nightly batch can
-   wait for a judge, a lookup answered while someone waits often cannot. Record the
-   answer; it decides the starting setup in step 7.
 
 Then create the project: `"$TAXOMAP" init --dir taxomap`.
 
@@ -300,42 +299,44 @@ If the user already has a matcher (a script with a fixed cut-off, a previous too
 score its output on the same gold file first, so there is a before to compare with:
 `"$TAXOMAP" score --gold taxomap/gold.csv --predictions <their-output> --predicted-column <col>`.
 
-### 7. Matching strategy
+### 7. Reranker and judge
 
-This is a trade-off the user owns, not a ladder to climb to the top. Offer the
-setups, starting from the one that fits their priority from step 0:
+Ask two direct questions, one at a time, each with its trade-off in a line or two.
+The baseline from step 6 is there to inform the answer; show the relevant figure.
 
-| Setup | Rungs | Fits |
-|---|---|---|
-| Fast | similarity only | real-time lookups, tight budgets, no API key, very large volumes |
-| Balanced | similarity, judge only for uncertain rows (`judge.when: ambiguous`) | most batch jobs: judge cost on a fraction of rows |
-| Thorough | similarity, reranker, judge on every row | high stakes, explanations needed for every match |
+**Do you want a reranker?**
 
-Precision does not have to drop in the cheaper setups: the calibrated thresholds
-(step 8) hold it, and what changes is how many rows are matched automatically. Say it
-that way, for example: "Fast keeps 95% precision but sends about 30% of rows to review; Thorough
-sends 10%." Get those figures from `eval` and `tune` on their gold set (one `eval` run
-with everything on, plus `--no-judge` and `--no-rerank`, see
-`references/matching-strategies.md`), then show a small table: accuracy, share
-matched automatically, calls per 1,000 strings, and rough time. Let the user choose.
-
-Then use the baseline to see where accuracy is lost:
-
-| What the evaluation shows | Do this |
+| Option | Trade-off |
 |---|---|
-| Right concept often missing from the shortlist (low recall@k) | Do not add stages yet: no later stage can pick a concept that was not retrieved. Improve the representation (step 2), try a stronger or better-suited model (step 3), or raise `retrieval.top_k` |
-| In the shortlist but often not first (recall@k much higher than accuracy@1) | Enable the reranker, re-run `eval` |
-| Still short of the target, or the user needs explanations, a reliable NONE decision, or exact / broader / narrower relations | Enable the judge, re-run `eval` |
-| Accuracy@1 already meets the target | Stay on similarity. Cheaper and faster |
-| The judge helps but is too slow or costly | `judge.when: ambiguous`, a smaller judge model, or accept a larger review queue |
+| No | Fastest and cheapest. The order of candidates is whatever search produced |
+| Yes | Re-reads the top candidates with the string and often fixes the order. Adds tens to hundreds of milliseconds and one call per string (free if local) |
+
+Useful to say: if the right answer is often in the shortlist but not first
+(recall@k well above accuracy@1), a reranker usually helps. If the right answer is
+often missing from the shortlist, neither a reranker nor a judge can fix that:
+improve the representation (step 2), the model (step 3) or `retrieval.top_k` first.
+
+**Do you want an LLM judge?**
+
+| Option | Trade-off |
+|---|---|
+| No | Fast and cheap. Uncertain rows go to review; no written reason per match |
+| Only for uncertain rows (`judge.when: ambiguous`) | Judge cost on a fraction of rows. Needs calibrated thresholds (step 8) |
+| Every row | Best accuracy and a one-sentence reason for every match, can answer "none of these". About a second or more and one LLM call per string; the largest bill |
+
+Say this too: the thresholds in step 8 keep precision at the level the user sets in
+every option; skipping the judge mainly means more rows go to review.
+
+After each change, run `eval` again and show the before and after: accuracy, share
+matched automatically, calls per 1,000 strings, rough time. The user decides whether
+to keep the change. If they ask what you would do, answer, then let them choose.
 
 Read `references/matching-strategies.md` before enabling a stage: it has the config
 blocks, current reranker and judge model names, cost levers (`judge.when: ambiguous`
 calls the judge only for uncertain rows), and how to give the judge domain rules.
 
-After each change run `eval` again and compare with the previous report. Keep a stage
-only if it moved the numbers enough to justify its cost. Tell the user the cost in
-their terms: calls per distinct string, multiplied by their volume.
+Tell the user the cost in their terms: calls per distinct string, multiplied by
+their volume.
 
 **No LLM API key? You can be the judge.** With `judge.provider: agent` the engine
 writes `judge_tasks.jsonl` and `judge_instructions.md` into the run folder instead of
