@@ -5,18 +5,14 @@ from __future__ import annotations
 import csv
 import io
 import re
-import sys
 
 import pytest
 import yaml
 
-from conftest import SKILL, write_config
+from conftest import run, write_config
 from taxomap_core.config import load_config
 from taxomap_core.sssom import BUILTIN_PREFIXES, curie, write_sssom
 from taxomap_core.util import TaxomapError
-
-sys.path.insert(0, str(SKILL / "scripts"))
-import taxomap  # noqa: E402
 
 # mapping_justification values accepted by the SSSOM 1.0.0 schema.
 JUSTIFICATION_1_0 = re.compile(
@@ -116,8 +112,8 @@ def test_map_writes_the_export_when_enabled(indexed):
     write_config(indexed, output={"sssom": {"enabled": True, "prefix": "EX",
                                             "uri_prefix": "https://example.org/skills/"}})
     run_dir = indexed / "runs" / "sssom"
-    assert taxomap.main(["map", "-c", str(indexed), "--input", str(indexed / "inputs.csv"),
-                         "--column", "skill_text", "--run-dir", str(run_dir)]) == 0
+    assert run("map", "-c", str(indexed), "--input", str(indexed / "inputs.csv"),
+               "--column", "skill_text", "--run-dir", str(run_dir)) == 0
     header, rows = parse(run_dir / "mappings.sssom.tsv")
     assert header["mapping_tool"] == "taxomap"
     assert rows and all(row["object_id"].startswith("EX:") for row in rows)

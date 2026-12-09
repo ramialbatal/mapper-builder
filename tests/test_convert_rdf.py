@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import json
-import sys
 
 import pytest
 
-from conftest import SKILL
-
 pytest.importorskip("rdflib")
-sys.path.insert(0, str(SKILL / "scripts"))
 import convert_rdf  # noqa: E402
 
 from taxomap_core.taxonomy import FieldMapping, ingest_file  # noqa: E402

@@ -18,6 +18,7 @@ from typing import Any
 from .util import TaxomapError, log
 
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+MAX_RETRIES = 5
 
 
 class ApiError(TaxomapError):
@@ -48,16 +49,14 @@ def post_json(
     payload: dict[str, Any],
     headers: dict[str, str] | None = None,
     timeout: float = 120,
-    max_retries: int = 5,
-    method: str = "POST",
 ) -> Any:
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    data = json.dumps(payload).encode("utf-8")
     request_headers = {"Content-Type": "application/json", "Accept": "application/json",
                        "User-Agent": "taxomap/0.1"}
     request_headers.update(headers or {})
     attempt = 0
     while True:
-        request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
+        request = urllib.request.Request(url, data=data, headers=request_headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 raw = response.read().decode("utf-8", errors="replace")
@@ -69,15 +68,15 @@ def post_json(
                 ) from exc
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-            if exc.code in RETRY_STATUS and attempt < max_retries:
+            if exc.code in RETRY_STATUS and attempt < MAX_RETRIES:
                 delay = _retry_delay(attempt, exc.headers.get("Retry-After") if exc.headers else None)
-                log(f"  HTTP {exc.code}; retrying in {delay:.1f}s (attempt {attempt + 1}/{max_retries})")
+                log(f"  HTTP {exc.code}; retrying in {delay:.1f}s (attempt {attempt + 1}/{MAX_RETRIES})")
                 time.sleep(delay)
                 attempt += 1
                 continue
             raise ApiError(_explain(exc.code, url, body), status=exc.code, body=body) from None
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as exc:
-            if attempt < max_retries:
+            if attempt < MAX_RETRIES:
                 delay = _retry_delay(attempt, None)
                 log(f"  network error ({_reason(exc)}); retrying in {delay:.1f}s")
                 time.sleep(delay)

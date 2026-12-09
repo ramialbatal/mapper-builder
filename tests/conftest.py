@@ -15,7 +15,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import numpy as np
 import pytest
 import yaml
 
@@ -218,6 +217,8 @@ def indexed(project: Path):
     return project
 
 
-def unit(vectors) -> np.ndarray:
-    array = np.asarray(vectors, dtype=np.float32)
-    return array / np.linalg.norm(array, axis=1, keepdims=True)
+def run(*argv: str) -> int:
+    """Run the taxomap CLI in-process; returns its exit code."""
+    from taxomap import main
+
+    return main(list(argv))

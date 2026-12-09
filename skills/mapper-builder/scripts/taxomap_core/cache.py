@@ -17,7 +17,6 @@ import numpy as np
 
 class Cache:
     def __init__(self, path: Path | None):
-        self.path = path
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         if path is not None:
@@ -31,10 +30,6 @@ class Cache:
                 "CREATE TABLE IF NOT EXISTS blobs (ns TEXT, key TEXT, data TEXT, PRIMARY KEY (ns, key))"
             )
             self._conn.commit()
-
-    @property
-    def enabled(self) -> bool:
-        return self._conn is not None
 
     def get_vectors(self, namespace: str, keys: list[str]) -> dict[str, np.ndarray]:
         if not self._conn or not keys:

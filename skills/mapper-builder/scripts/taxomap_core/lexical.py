@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from .tabular import read_records
-from .util import TaxomapError, keyword_tokens, match_key
+from .util import keyword_tokens, match_key
 
 
 class BM25:
@@ -101,6 +101,14 @@ def is_none(value: Any) -> bool:
     return value is None or str(value).strip().casefold() in NONE_TOKENS
 
 
+# A reviewer's way of saying "the suggestion is right".
+OK_TOKENS = {"ok", "y", "yes", "correct", "true", "1"}
+
+
+def is_ok(value: Any) -> bool:
+    return str(value).strip().casefold() in OK_TOKENS
+
+
 class Aliases:
     """Human-confirmed mappings: text (and optionally its context) -> concept id (or NONE).
 
@@ -114,7 +122,6 @@ class Aliases:
     """
 
     def __init__(self, path: Path | None, strip_accents: bool = True):
-        self.path = path
         self.strip_accents = strip_accents
         self.table: dict[str, str | None] = {}
         self.by_context: dict[tuple[str, str], str | None] = {}
@@ -149,9 +156,3 @@ class Aliases:
         targets = set(self.table.values()) | set(self.by_context.values())
         return sorted({target for target in targets if target and target not in known_ids})
 
-
-def check_alias_file(path: Path) -> None:
-    if path.is_file():
-        records = read_records(path, limit=1)
-        if records and "text" not in records[0]:
-            raise TaxomapError(f"{path} must have a 'text' column and a 'concept_id' column.")

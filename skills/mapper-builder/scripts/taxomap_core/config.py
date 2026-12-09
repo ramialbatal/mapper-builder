@@ -174,7 +174,7 @@ def _merge(base: dict[str, Any], override: dict[str, Any], trail: str = "") -> d
 class Config:
     """Validated configuration plus the directory all relative paths resolve from."""
 
-    def __init__(self, data: dict[str, Any], root: Path, source: Path | None = None):
+    def __init__(self, data: dict[str, Any], root: Path, source: Path):
         self.data = data
         self.root = root
         self.source = source
@@ -313,9 +313,8 @@ def validate(config: Config) -> None:
 
         problems.extend(check_settings(data["output"]["sssom"]))
 
-    for key in ("top_k",):
-        if not isinstance(data["retrieval"][key], int) or data["retrieval"][key] < 1:
-            problems.append(f"retrieval.{key} must be a positive integer")
+    if not isinstance(data["retrieval"]["top_k"], int) or data["retrieval"]["top_k"] < 1:
+        problems.append("retrieval.top_k must be a positive integer")
     if data["decision"]["without_examples"] not in {"estimate", "review"}:
         problems.append("decision.without_examples must be 'estimate' or 'review'")
     if data["decision"]["unsure"] not in {"keep", "discard"}:
@@ -324,7 +323,4 @@ def validate(config: Config) -> None:
         problems.append("rerank.top_n cannot exceed retrieval.top_k")
 
     if problems:
-        where = config.source or "config"
-        raise TaxomapError(
-            f"Invalid configuration in {where}:\n  - " + "\n  - ".join(problems)
-        )
+        raise TaxomapError(f"Invalid configuration in {config.source}:\n  - " + "\n  - ".join(problems))

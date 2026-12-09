@@ -21,8 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from . import __version__
 from .cache import Cache
 from .config import Config
@@ -34,10 +32,12 @@ from .judge import (
     make_judge,
     task_id,
     validate_answer,
+    verdict,
 )
 from .lexical import BM25, Aliases, reciprocal_rank_fusion
 from .rerankers import Reranker, make_reranker
 from .stores import VectorStore, load_manifest, load_rows, make_store, save_manifest, save_rows
+from .tabular import write_jsonl
 from .taxonomy import PATH_JOIN, Taxonomy, rows_fingerprint
 from .util import TaxomapError, clean_text, file_hash, log, match_key, stable_hash
 
@@ -167,6 +167,12 @@ def calibration_differences(stored: dict[str, Any] | None, current: dict[str, An
 # Runtime resources
 # --------------------------------------------------------------------------- #
 
+
+
+def _candidate(concept_id: str, row_id: str | None = None, **scores: Any) -> dict[str, Any]:
+    """A candidate's record: which search found it, at what rank and score."""
+    return {"id": concept_id, "dense": None, "dense_rank": None, "row_id": row_id,
+            "lexical_rank": None, "rerank": None, **scores}
 
 class Mapper:
     """Loads everything once (taxonomy, index, models) and maps batches of queries."""
@@ -369,8 +375,7 @@ class Mapper:
             hits = dense_hits[local]
             dense_rank = {h.concept_id: rank for rank, h in enumerate(hits, start=1)}
             info: dict[str, dict[str, Any]] = {
-                h.concept_id: {"id": h.concept_id, "dense": h.score, "dense_rank": dense_rank[h.concept_id],
-                               "row_id": h.row_id, "lexical_rank": None, "rerank": None}
+                h.concept_id: _candidate(h.concept_id, h.row_id, dense=h.score, dense_rank=dense_rank[h.concept_id])
                 for h in hits
             }
             order = [h.concept_id for h in hits]
@@ -380,8 +385,7 @@ class Mapper:
                 lexical = self.bm25.search(queries[i].text, top_k)
                 lexical_ids = [cid for cid, _, _ in lexical]
                 for rank, (cid, _score, row_id) in enumerate(lexical, start=1):
-                    entry = info.setdefault(cid, {"id": cid, "dense": None, "dense_rank": None, "row_id": row_id,
-                                                  "lexical_rank": None, "rerank": None})
+                    entry = info.setdefault(cid, _candidate(cid, row_id))
                     entry["lexical_rank"] = rank
                 fused = reciprocal_rank_fusion(
                     [order, lexical_ids], int(cfg["retrieval"]["hybrid"]["rrf_k"]), depth=top_k,
@@ -392,8 +396,7 @@ class Mapper:
                 results[i]["trace"]["hybrid"] = list(order)
 
             for cid in pinned.get(i, []):
-                info.setdefault(cid, {"id": cid, "dense": None, "dense_rank": None, "row_id": None,
-                                      "lexical_rank": None, "rerank": None})
+                info.setdefault(cid, _candidate(cid))
             if i in pinned:
                 # Concepts whose label equals the text go first; the later stages choose among them.
                 order = pinned[i] + [cid for cid in order if cid not in pinned[i]]
@@ -592,11 +595,7 @@ class Mapper:
             if answer is not None:
                 try:
                     valid = validate_answer(answer, [c["key"] for c in keyed])
-                    concept_id = None
-                    if valid["choice"] != "NONE":
-                        concept_id = next(c["id"] for c in keyed if c["key"] == valid["choice"])
-                    out[i] = {"status": "ok", "concept_id": concept_id, "relation": valid["relation"],
-                              "confidence": valid["confidence"], "rationale": valid["rationale"]}
+                    out[i] = verdict(valid, keyed)
                     if remembered:
                         reused += 1
                     else:
@@ -611,14 +610,10 @@ class Mapper:
             out[i] = {"status": "pending", "concept_id": None, "relation": "none", "confidence": "low",
                       "rationale": "Waiting for the judge (see judge_tasks.jsonl)."}
         tasks_path = run_dir / "judge_tasks.jsonl"
-        with open(tasks_path, "w", encoding="utf-8") as handle:
-            for task in open_tasks:
-                handle.write(json.dumps(task, ensure_ascii=False) + "\n")
+        write_jsonl(tasks_path, open_tasks)
         # The to-do list above shrinks as tasks are answered; this file keeps what the judge was
         # shown for every answered task, so a decision can still be audited later.
-        with open(run_dir / "judge_tasks_answered.jsonl", "w", encoding="utf-8") as handle:
-            for task in answered_tasks:
-                handle.write(json.dumps(task, ensure_ascii=False) + "\n")
+        write_jsonl(run_dir / "judge_tasks_answered.jsonl", answered_tasks)
         if reused:
             log(f"{reused} judge answers were reused from earlier runs of this project.")
         (run_dir / "judge_instructions.md").write_text(
@@ -716,6 +711,3 @@ def as_queries(texts: list[str], contexts: list[str | None] | None = None) -> li
     contexts = contexts or [None] * len(texts)
     return [Query(str(t) if t is not None else "", c) for t, c in zip(texts, contexts)]
 
-
-def to_numpy(values: Any) -> np.ndarray:
-    return np.asarray(values, dtype=np.float32)

@@ -24,7 +24,7 @@ from typing import Any
 
 from .cache import Cache
 from .http import post_json
-from .util import TaxomapError, log, require, stable_hash
+from .util import TaxomapError, get_secret, log, require, stable_hash
 
 RELATIONS = ["exact", "close", "broader", "narrower", "none"]
 CONFIDENCES = ["high", "medium", "low"]
@@ -179,10 +179,6 @@ class Judge:
         self._lock = threading.Lock()
         self._namespace = "judge:" + stable_hash(cfg.get("provider"), cfg.get("model"), cfg.get("effort"), self.system)
 
-    def fingerprint(self) -> dict[str, Any]:
-        return {"provider": self.cfg.get("provider"), "model": self.cfg.get("model"),
-                "effort": self.cfg.get("effort"), "prompt": stable_hash(self.system, length=10)}
-
     def _ask(self, system: str, user: str, schema: dict[str, Any]) -> str:
         raise NotImplementedError
 
@@ -239,11 +235,7 @@ class Judge:
             if self.cache:
                 self.cache.put_json(self._namespace, cache_key, answer)
 
-        concept_id = None
-        if answer["choice"] != "NONE":
-            concept_id = next(c["id"] for c in keyed if c["key"] == answer["choice"])
-        return {"status": "ok", "concept_id": concept_id, "relation": answer["relation"],
-                "confidence": answer["confidence"], "rationale": answer["rationale"]}
+        return verdict(answer, keyed)
 
     def decide_many(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not tasks:
@@ -278,10 +270,7 @@ class AnthropicJudge(Judge):
         self._anthropic = require("anthropic", purpose="the Claude judge")
         kwargs: dict[str, Any] = {}
         if cfg.get("api_key_env"):
-            key = os.environ.get(cfg["api_key_env"])
-            if not key:
-                raise TaxomapError(f"Environment variable {cfg['api_key_env']} is not set (Claude judge).")
-            kwargs["api_key"] = key
+            kwargs["api_key"] = get_secret(cfg["api_key_env"], "the Claude judge")
         if cfg.get("base_url"):
             kwargs["base_url"] = cfg["base_url"]
         # Without api_key_env the SDK resolves credentials itself
@@ -382,7 +371,7 @@ class OpenAICompatibleJudge(Judge):
             )
         payload.update(self.cfg.get("extra_body") or {})
         headers = {}
-        key = os.environ.get(self.cfg.get("api_key_env") or "")
+        key = get_secret(self.cfg.get("api_key_env"), "the judge API", required=False)
         if key:
             headers["Authorization"] = f"Bearer {key}"
         url = self.cfg["base_url"].rstrip("/") + "/chat/completions"
@@ -440,10 +429,6 @@ class LlamaCppJudge(Judge):
                                    "uv pip install huggingface-hub") from exc
         self._one_at_a_time = threading.Lock()
 
-    def fingerprint(self) -> dict[str, Any]:
-        return {"provider": "llama-cpp", "model": self.cfg.get("model") or self.cfg.get("model_path"),
-                "file": self.cfg.get("file"), "prompt": stable_hash(self.system, length=10)}
-
     def _ask(self, system: str, user: str, schema: dict[str, Any]) -> str:
         with self._one_at_a_time:
             response = self._llm.create_chat_completion(
@@ -478,6 +463,15 @@ def make_judge(cfg: dict[str, Any], taxonomy_name: str | None, cache: Cache | No
 # --------------------------------------------------------------------------- #
 # Agent-as-judge: file hand-off
 # --------------------------------------------------------------------------- #
+
+
+def verdict(answer: dict[str, Any], keyed: list[dict[str, Any]]) -> dict[str, Any]:
+    """A validated answer as a decision: the answer key mapped back to its concept id."""
+    concept_id = None
+    if answer["choice"] != "NONE":
+        concept_id = next(c["id"] for c in keyed if c["key"] == answer["choice"])
+    return {"status": "ok", "concept_id": concept_id, "relation": answer["relation"],
+            "confidence": answer["confidence"], "rationale": answer["rationale"]}
 
 
 def task_id(text: str, context: str | None, candidate_ids: list[str]) -> str:

@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from itertools import chain
 from pathlib import Path
 
 SKOS = "http://www.w3.org/2004/02/skos/core#"
@@ -138,10 +139,10 @@ def main(argv: list[str] | None = None) -> int:
             if str(value).lower() in {"true", "1"}:
                 deprecated.add(subject)
 
-    notation_of = {}
-    for subject in subjects:
-        notation = next(iter(sorted(str(v) for v in graph.objects(subject, rdflib.URIRef(SKOS + "notation")))), "")
-        notation_of[subject] = notation
+    notation_of = {
+        subject: min((str(v) for v in graph.objects(subject, rdflib.URIRef(SKOS + "notation"))), default="")
+        for subject in subjects
+    }
 
     synonym_properties = SYNONYM_PROPERTIES + (LOOSE_SYNONYM_PROPERTIES if args.all_synonyms else [])
     records = []
@@ -151,14 +152,10 @@ def main(argv: list[str] | None = None) -> int:
         if not label:
             no_label += 1  # labelled only in other languages
             continue
-        parents = set()
-        for prop in PARENT_PROPERTIES:
-            for value in graph.objects(subject, rdflib.URIRef(prop)):
-                if isinstance(value, rdflib.URIRef) and value in subjects and value not in deprecated and value != subject:
-                    parents.add(value)
-        for value in graph.subjects(rdflib.URIRef(SKOS + "narrower"), subject):
-            if isinstance(value, rdflib.URIRef) and value in subjects and value not in deprecated and value != subject:
-                parents.add(value)
+        found = chain(*(graph.objects(subject, rdflib.URIRef(prop)) for prop in PARENT_PROPERTIES),
+                      graph.subjects(rdflib.URIRef(SKOS + "narrower"), subject))
+        parents = {value for value in found if isinstance(value, rdflib.URIRef) and value in subjects
+                   and value not in deprecated and value != subject}
         ordered = sorted(parents, key=str)
         if len(ordered) > 1:
             multi_parent += 1

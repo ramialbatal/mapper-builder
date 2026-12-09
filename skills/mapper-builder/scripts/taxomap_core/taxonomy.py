@@ -313,13 +313,6 @@ class Taxonomy:
     def __len__(self) -> int:
         return len(self.concepts)
 
-    def get(self, concept_id: str) -> dict[str, Any] | None:
-        return self.concepts.get(str(concept_id))
-
-    def path_text(self, concept_id: str) -> str:
-        concept = self.concepts[concept_id]
-        return PATH_JOIN.join(concept["path"])
-
     def ancestors(self, concept_id: str) -> list[str]:
         out: list[str] = []
         seen = {concept_id}

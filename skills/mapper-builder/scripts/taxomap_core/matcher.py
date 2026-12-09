@@ -27,13 +27,10 @@ from typing import Any
 
 from .config import load_config
 from .engine import Mapper, Query
-from .util import TaxomapError
+from .util import TaxomapError, unique
+from .util import round_score as _round
 
 STATUS = {"matched": "matched", "review": "unsure", "no_match": "no_match"}
-
-
-def _round(value: Any) -> Any:
-    return round(float(value), 4) if isinstance(value, (int, float)) else value
 
 
 class Matcher:
@@ -105,29 +102,23 @@ def load(project: str | Path = "taxomap") -> Matcher:
 def required_packages(config: dict[str, Any]) -> list[str]:
     """Python packages this project needs beyond numpy and pyyaml."""
     packages: list[str] = []
-
-    def add(name: str) -> None:
-        if name not in packages:
-            packages.append(name)
-
     providers = {config["embedding"]["provider"]}
     if config["rerank"]["enabled"]:
         providers.add("rerank:" + str(config["rerank"]["provider"]))
     if config["judge"]["enabled"]:
         providers.add("judge:" + str(config["judge"]["provider"]))
     if providers & {"fastembed", "rerank:fastembed"}:
-        add("fastembed")
+        packages.append("fastembed")
     if providers & {"sentence-transformers", "rerank:cross-encoder"}:
-        add("sentence-transformers")
+        packages.append("sentence-transformers")
     if "judge:llama-cpp" in providers:
-        add("llama-cpp-python")
-        add("huggingface-hub")
+        packages += ["llama-cpp-python", "huggingface-hub"]
     if "judge:anthropic" in providers:
-        add("anthropic")
+        packages.append("anthropic")
     backend = config["store"]["backend"]
     extra = {"qdrant": "qdrant-client", "pgvector": "psycopg[binary]", "pinecone": "pinecone", "chroma": "chromadb"}
     if backend in extra:
-        add(extra[backend])
+        packages.append(extra[backend])
     return packages
 
 
@@ -151,12 +142,7 @@ _KEYLESS = {
 
 def required_env(config: dict[str, Any]) -> list[str]:
     """Environment variables (keys and URLs) this project reads at match time."""
-    names: list[str] = []
-
-    def add(name: str | None) -> None:
-        if name and name not in names:
-            names.append(name)
-
+    names: list[str | None] = []
     sections = [("embedding", config["embedding"]["provider"])]
     for section in ("rerank", "judge"):
         if config[section]["enabled"]:
@@ -165,7 +151,7 @@ def required_env(config: dict[str, Any]) -> list[str]:
     for section, provider in sections:
         if (section, provider) in _KEYLESS:
             continue
-        add(config[section].get("api_key_env") or _DEFAULT_KEYS.get((section, provider)))
+        names.append(config[section].get("api_key_env") or _DEFAULT_KEYS.get((section, provider)))
         if section == "store":
-            add(config["store"].get("url_env"))
-    return names
+            names.append(config["store"].get("url_env"))
+    return unique(filter(None, names))

@@ -44,8 +44,11 @@ class Embedder:
         raise NotImplementedError
 
     def side_settings(self, side: str) -> dict[str, Any]:
-        """Everything that changes the vector for a given side (for cache keys)."""
-        return {}
+        """Everything that changes the vector for a given side (for cache keys and the index manifest)."""
+        return {
+            "prefix": self.cfg.get(f"{side}_prefix") or "",
+            "extra": {**(self.cfg.get("extra_body") or {}), **(self.cfg.get(f"{side}_extra_body") or {})},
+        }
 
     # -- public ---------------------------------------------------------- #
     def fingerprint(self) -> dict[str, Any]:
@@ -127,12 +130,6 @@ class OpenAICompatibleEmbedder(Embedder):
     OpenAI, Azure OpenAI v1, Voyage, Mistral, Jina, Together, Fireworks, Ollama,
     LM Studio, vLLM, Text Embeddings Inference, LiteLLM, ..."""
 
-    def side_settings(self, side: str) -> dict[str, Any]:
-        return {
-            "prefix": self.cfg.get(f"{side}_prefix") or "",
-            "extra": {**(self.cfg.get("extra_body") or {}), **(self.cfg.get(f"{side}_extra_body") or {})},
-        }
-
     def _headers(self) -> dict[str, str]:
         key = get_secret(self.cfg.get("api_key_env"), "the embedding API", required=False)
         if not key:
@@ -170,10 +167,9 @@ class CohereEmbedder(Embedder):
         self.batch_size = min(self.batch_size, 96)  # Cohere's per-call limit
 
     def side_settings(self, side: str) -> dict[str, Any]:
-        default = "search_document" if side == "document" else "search_query"
-        extra = {**(self.cfg.get("extra_body") or {}), **(self.cfg.get(f"{side}_extra_body") or {})}
-        extra.setdefault("input_type", default)
-        return {"prefix": self.cfg.get(f"{side}_prefix") or "", "extra": extra}
+        settings = super().side_settings(side)
+        settings["extra"].setdefault("input_type", "search_document" if side == "document" else "search_query")
+        return settings
 
     def _embed(self, texts: list[str], side: str) -> np.ndarray:
         settings = self.side_settings(side)
@@ -203,10 +199,6 @@ class GeminiEmbedder(Embedder):
         super().__init__(cfg, cache)
         self.batch_size = min(self.batch_size, 100)
 
-    def side_settings(self, side: str) -> dict[str, Any]:
-        extra = {**(self.cfg.get("extra_body") or {}), **(self.cfg.get(f"{side}_extra_body") or {})}
-        return {"prefix": self.cfg.get(f"{side}_prefix") or "", "extra": extra}
-
     def _embed(self, texts: list[str], side: str) -> np.ndarray:
         settings = self.side_settings(side)
         model = self.model if self.model.startswith("models/") else f"models/{self.model}"
@@ -230,6 +222,11 @@ class GeminiEmbedder(Embedder):
             raise TaxomapError("Unexpected Gemini embed response (no embeddings[].values).") from exc
 
 
+def _local_side_settings(self: Embedder, side: str) -> dict[str, Any]:
+    """Local models: only the prefix, plus the model's own built-in query/document prompts."""
+    return {"prefix": self.cfg.get(f"{side}_prefix") or "", "builtin_prompts": True}
+
+
 class SentenceTransformersEmbedder(Embedder):
     """Local models through the sentence-transformers library (no data leaves the machine)."""
 
@@ -245,8 +242,7 @@ class SentenceTransformersEmbedder(Embedder):
         self._model = st.SentenceTransformer(self.model, **kwargs)
         self._prompt_names = set(getattr(self._model, "prompts", {}) or {})
 
-    def side_settings(self, side: str) -> dict[str, Any]:
-        return {"prefix": self.cfg.get(f"{side}_prefix") or "", "builtin_prompts": True}
+    side_settings = _local_side_settings
 
     def _embed(self, texts: list[str], side: str) -> np.ndarray:
         prefix = self.cfg.get(f"{side}_prefix") or ""
@@ -290,8 +286,7 @@ class FastEmbedEmbedder(Embedder):
                 + ". For any other local model use provider: sentence-transformers."
             ) from exc
 
-    def side_settings(self, side: str) -> dict[str, Any]:
-        return {"prefix": self.cfg.get(f"{side}_prefix") or "", "builtin_prompts": True}
+    side_settings = _local_side_settings
 
     def _embed(self, texts: list[str], side: str) -> np.ndarray:
         prefix = self.cfg.get(f"{side}_prefix") or ""

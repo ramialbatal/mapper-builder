@@ -10,17 +10,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-from conftest import write_config
-from taxomap import main as cli
+from conftest import run, write_config
 from taxomap_core import export as export_module
 from taxomap_core.config import DEFAULTS, load_config
 from taxomap_core.engine import build_index
 from taxomap_core.export import set_yaml_value
 from taxomap_core.matcher import load, required_env
-
-
-def run(*args: str) -> int:
-    return cli(list(args))
 
 
 def export(project, skills: Path, *extra: str) -> int:

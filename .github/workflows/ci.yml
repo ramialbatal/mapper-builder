@@ -49,7 +49,7 @@ jobs:
       - name: Run store tests against PostgreSQL + pgvector
         env:
           TAXOMAP_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        run: python -m pytest tests/test_stores.py
+        run: python -m pytest tests/test_stores.py -k pgvector
 
   local-model:
     runs-on: ubuntu-latest
@@ -59,8 +59,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt fastembed
-      - name: Run the provider and matcher tests with the real local models (downloads about 0.7 GB)
-        run: python -m pytest tests/test_providers.py tests/test_matcher.py
+      - name: Run the tests that need the real local models (downloads about 0.7 GB)
+        run: python -m pytest tests/test_providers.py tests/test_matcher.py -k "fastembed or default_local_reranker"
 
   skill:
     runs-on: ubuntu-latest
@@ -71,14 +71,14 @@ jobs:
         run: uvx --from skills-ref agentskills validate skills/mapper-builder
       - name: Run the bundled example end to end (no keys; the default local model downloads once)
         run: |
-          T=skills/mapper-builder/scripts/taxomap.py
+          T="uv run --python 3.12 --with fastembed skills/mapper-builder/scripts/taxomap.py"
           E=skills/mapper-builder/assets/example
-          uv run --python 3.12 --with fastembed $T init --dir /tmp/demo
-          uv run --python 3.12 --with fastembed $T ingest -c /tmp/demo --source $E/taxonomy.csv --id-col code --label-col name \
+          $T init --dir /tmp/demo
+          $T ingest -c /tmp/demo --source $E/taxonomy.csv --id-col code --label-col name \
             --synonyms-col alt_names --definition-col description --parent-col parent_code
-          uv run --python 3.12 --with fastembed $T index -c /tmp/demo
-          uv run --python 3.12 --with fastembed $T eval -c /tmp/demo --gold $E/gold.csv
-          uv run --python 3.12 --with fastembed $T tune -c /tmp/demo --gold $E/gold.csv
-          uv run --python 3.12 --with fastembed $T map -c /tmp/demo --input $E/inputs.csv --column skill_text --context-column source_sentence
-          uv run --python 3.12 --with fastembed $T status -c /tmp/demo
-          uv run --python 3.12 --with fastembed $T match -c /tmp/demo "python" "team leadership skills" --json
+          $T index -c /tmp/demo
+          $T eval -c /tmp/demo --gold $E/gold.csv
+          $T tune -c /tmp/demo --gold $E/gold.csv
+          $T map -c /tmp/demo --input $E/inputs.csv --column skill_text --context-column source_sentence
+          $T status -c /tmp/demo
+          $T match -c /tmp/demo "python" "team leadership skills" --json

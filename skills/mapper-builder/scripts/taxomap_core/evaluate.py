@@ -23,7 +23,7 @@ from typing import Any
 import numpy as np
 
 from .engine import Mapper, Query
-from .lexical import is_none
+from .lexical import is_none, is_ok
 from .tabular import read_records
 from .util import TaxomapError, clean_text, file_hash, match_key
 
@@ -70,17 +70,6 @@ def check_gold_ids(gold: list[dict[str, Any]], known_ids: set[str]) -> list[str]
             if concept_id not in known_ids and concept_id not in unknown:
                 unknown.append(concept_id)
     return unknown
-
-
-def wilson_lower(successes: int, n: int, z: float = 1.96) -> float:
-    """Lower bound of the 95% confidence interval for a proportion."""
-    if n == 0:
-        return 0.0
-    p = successes / n
-    denominator = 1 + z * z / n
-    centre = p + z * z / (2 * n)
-    spread = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
-    return max(0.0, (centre - spread) / denominator)
 
 
 def wilson_interval(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -134,7 +123,7 @@ def score_audit(records: list[dict[str, Any]]) -> dict[str, Any]:
         if not verdict:
             continue
         suggested = str(record.get("suggested_id") or "").strip()
-        agrees = verdict.casefold() in {"ok", "y", "yes", "correct", "true", "1"} or verdict == suggested \
+        agrees = is_ok(verdict) or verdict == suggested \
             or (is_none(verdict) and is_none(suggested))
         checked += 1
         right += int(agrees)
@@ -189,12 +178,10 @@ def score_predictions(gold: list[dict[str, Any]], predictions: dict[tuple[str, s
 
 def _stage_ranking(result: dict[str, Any], stage: str) -> list[str] | None:
     """The ranked concept ids a result had after a given stage (None if the stage did not run)."""
-    if result["stage"] in {"alias", "exact"}:
+    if result["stage"] in {"alias", "exact"} or stage == result["stage"] == "judge":
         return [result["concept_id"]] if result["concept_id"] else []
     if stage == "judge":
-        if result["stage"] != "judge":
-            return None
-        return [result["concept_id"]] if result["concept_id"] else []
+        return None
     return result["trace"].get(TRACE_KEY[stage])
 
 
@@ -305,7 +292,7 @@ def evaluate(mapper: Mapper, gold: list[dict[str, Any]], run_dir: Path | None = 
     final = {
         "auto_matched": auto,
         "auto_match_precision": (outcome["auto_correct"] / auto) if auto else None,
-        "auto_match_precision_ci95_low": wilson_lower(outcome["auto_correct"], auto) if auto else None,
+        "auto_match_precision_ci95_low": wilson_interval(outcome["auto_correct"], auto)[0] if auto else None,
         "no_match": decided_none,
         "no_match_precision": (outcome["none_correct"] / decided_none) if decided_none else None,
         "sent_to_review": review,
@@ -440,7 +427,7 @@ def _pick_thresholds(points: list[dict[str, Any]], target_precision: float,
         candidate = {
             "accept_threshold": float(thresholds[choice]), "min_margin": min_margin, "accepted": int(accepted[choice]),
             "precision": float(precision[choice]),
-            "precision_ci95_low": wilson_lower(int(right[choice]), int(accepted[choice])),
+            "precision_ci95_low": wilson_interval(int(right[choice]), int(accepted[choice]))[0],
         }
         if best is None or candidate["accepted"] > best["accepted"]:
             best = candidate
@@ -497,7 +484,7 @@ def _cross_validate(points: list[dict[str, Any]], target_precision: float, rejec
         "method": "leave-one-out" if folds == n else f"{folds}-fold",
         "examples": n, "accepted": accepted, "correct": right,
         "precision": (right / accepted) if accepted else None,
-        "precision_ci95_low": wilson_lower(right, accepted) if accepted else None,
+        "precision_ci95_low": wilson_interval(right, accepted)[0] if accepted else None,
         "coverage": accepted / n,
     }
 

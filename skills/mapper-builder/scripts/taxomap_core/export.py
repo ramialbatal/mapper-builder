@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .config import CALIBRATION_NAME, CONFIG_NAME, Config
+from .config import CALIBRATION_NAME, CONFIG_NAME, DEFAULTS, Config
 from .util import TaxomapError
 
 # Fixed names inside mapper/, one per role, so two copied files can never collide.
@@ -28,7 +28,6 @@ TAXONOMY_NAME = "taxonomy"
 INDEX_NAME = "index"
 ALIASES_NAME = "aliases"
 MODELS_DIR = "models"
-DEFAULT_CACHE = "cache/taxomap.sqlite"
 
 
 def _inside(child: Path, parent: Path) -> bool:
@@ -103,19 +102,18 @@ def build_mapper(config: Config, dest: Path) -> list[str]:
     import yaml
 
     dest.mkdir(parents=True)
-    source = config.source or (config.root / CONFIG_NAME)
-    text = source.read_text(encoding="utf-8")
+    text = config.source.read_text(encoding="utf-8")
     raw = yaml.safe_load(text) or {}
     updates: list[tuple[str, str, Any]] = []
     notes: list[str] = []
 
     def copy(section: str, key: str, value: str, name: str, required: bool) -> None:
         path = config.path(value).resolve()
+        if not path.exists() and required:
+            raise TaxomapError(f"{section}.{key} points at {path}, which does not exist.")
+        if value != name:  # point at the mapper's own copy (or its future file, when none exists yet)
+            updates.append((section, key, name))
         if not path.exists():
-            if required:
-                raise TaxomapError(f"{section}.{key} points at {path}, which does not exist.")
-            if value != name:  # nothing to copy yet; point at the mapper's own (future) file
-                updates.append((section, key, name))
             return
         target = dest / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -123,8 +121,6 @@ def build_mapper(config: Config, dest: Path) -> list[str]:
             shutil.copytree(path, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         else:
             shutil.copy2(path, target)
-        if value != name:
-            updates.append((section, key, name))
 
     taxonomy = config["taxonomy"]["path"]
     copy("taxonomy", "path", taxonomy, TAXONOMY_NAME + Path(taxonomy).suffix, required=True)
@@ -138,22 +134,19 @@ def build_mapper(config: Config, dest: Path) -> list[str]:
         name = f"{MODELS_DIR}/{Path(model_path).name}"
         copy("judge", "model_path", model_path, name, required=True)
         notes.append(f"copied the local judge model ({Path(model_path).name})")
-    calibration = config.path(CALIBRATION_NAME)
-    if calibration.is_file():
-        shutil.copy2(calibration, dest / CALIBRATION_NAME)
+    if config.calibration_path.is_file():
+        shutil.copy2(config.calibration_path, dest / CALIBRATION_NAME)
     cache = (raw.get("cache") or {}).get("path")
     if cache and (Path(cache).expanduser().is_absolute() or not _inside(config.path(cache), config.root)):
-        updates.append(("cache", "path", DEFAULT_CACHE))
+        updates.append(("cache", "path", DEFAULTS["cache"]["path"]))
 
     for section, key, value in updates:
+        raw.setdefault(section, {})[key] = value
         try:
             text = set_yaml_value(text, section, key, value)
         except ValueError:
-            raw.setdefault(section, {})[key] = value
             text = yaml.safe_dump(raw, sort_keys=False, allow_unicode=True)
             notes.append("rewrote taxomap.yaml without its comments (unusual layout)")
-            continue
-        raw.setdefault(section, {})[key] = value
     check = yaml.safe_load(text) or {}
     for section, key, value in updates:  # the edit must say exactly what was intended
         if (check.get(section) or {}).get(key) != value:
@@ -163,11 +156,10 @@ def build_mapper(config: Config, dest: Path) -> list[str]:
 
 
 def export_skill(config: Config, directory: str | Path, name: str, force: bool, engine: Path,
-                 write_skill_md) -> tuple[Path, list[str]]:
+                 skill_md: str) -> tuple[Path, list[str]]:
     """Build the skill folder for `config` at directory/name and return its path and notes.
 
-    `engine` is the folder holding taxomap.py and taxomap_core. `write_skill_md(folder)`
-    writes SKILL.md into the finished folder before it is swapped in.
+    `engine` is the folder holding taxomap.py and taxomap_core.
     """
     _check_exportable(config)
     target = Path(directory).expanduser().resolve() / name
@@ -188,7 +180,7 @@ def export_skill(config: Config, directory: str | Path, name: str, force: bool, 
         shutil.copytree(engine / "taxomap_core", scripts / "taxomap_core",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         notes = build_mapper(config, staging / "mapper")
-        write_skill_md(staging)
+        (staging / "SKILL.md").write_text(skill_md, encoding="utf-8")
         if target.exists():
             old = Path(tempfile.mkdtemp(prefix=f".{name}.old.", dir=target.parent))
             target.rename(old / name)

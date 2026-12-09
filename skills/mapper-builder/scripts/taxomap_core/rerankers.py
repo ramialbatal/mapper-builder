@@ -28,11 +28,15 @@ class Reranker:
         self.calls = 0
         self.documents_scored = 0
 
-    def fingerprint(self) -> dict[str, Any]:
-        return {"provider": self.cfg.get("provider"), "model": self.cfg.get("model"),
-                "instruction": self.cfg.get("instruction")}
-
     def score(self, query: str, documents: list[str]) -> list[float]:
+        if not documents:
+            return []
+        values = self._score(query, documents)
+        self.calls += 1
+        self.documents_scored += len(documents)
+        return values
+
+    def _score(self, query: str, documents: list[str]) -> list[float]:
         raise NotImplementedError
 
     def score_many(self, pairs: list[tuple[str, list[str]]]) -> list[list[float]]:
@@ -53,9 +57,7 @@ class ApiReranker(Reranker):
         self.top_param = preset["top_param"]
         self.key_env = cfg.get("api_key_env") or preset["key_env"]
 
-    def score(self, query: str, documents: list[str]) -> list[float]:
-        if not documents:
-            return []
+    def _score(self, query: str, documents: list[str]) -> list[float]:
         headers = {}
         key = get_secret(self.key_env, "the rerank API", required=self.cfg["provider"] != "tei")
         if key:
@@ -67,8 +69,6 @@ class ApiReranker(Reranker):
             payload[self.top_param] = len(documents)
         payload.update(self.cfg.get("extra_body") or {})
         response = post_json(self.url, payload, headers, timeout=self.cfg.get("timeout") or 120)
-        self.calls += 1
-        self.documents_scored += len(documents)
         results = response
         if isinstance(response, dict):
             results = response.get("results") or response.get("data") or []
@@ -102,12 +102,8 @@ class CrossEncoderReranker(Reranker):
         log(f"Loading local reranker {cfg['model']} ...")
         self._model = st.CrossEncoder(cfg["model"], **kwargs)
 
-    def score(self, query: str, documents: list[str]) -> list[float]:
-        if not documents:
-            return []
+    def _score(self, query: str, documents: list[str]) -> list[float]:
         values = self._model.predict([(self._query(query), doc) for doc in documents], show_progress_bar=False)
-        self.calls += 1
-        self.documents_scored += len(documents)
         return [float(v) for v in values]
 
 
@@ -122,7 +118,7 @@ class FastEmbedReranker(Reranker):
 
     def __init__(self, cfg: dict[str, Any]):
         super().__init__(cfg)
-        fastembed = require("fastembed", "fastembed", "the default local reranker (ONNX, no PyTorch)")
+        require("fastembed", "fastembed", "the default local reranker (ONNX, no PyTorch)")
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
         self.model = cfg.get("model") or self.DEFAULT_MODEL
@@ -135,17 +131,9 @@ class FastEmbedReranker(Reranker):
                 f"fastembed does not provide the reranker '{self.model}'. It provides: " + ", ".join(names)
                 + ". For any other Hugging Face reranker use provider: cross-encoder."
             ) from exc
-        del fastembed
 
-    def fingerprint(self) -> dict[str, Any]:
-        return {"provider": "fastembed", "model": self.model, "instruction": self.cfg.get("instruction")}
-
-    def score(self, query: str, documents: list[str]) -> list[float]:
-        if not documents:
-            return []
+    def _score(self, query: str, documents: list[str]) -> list[float]:
         values = list(self._model.rerank(self._query(query), documents))
-        self.calls += 1
-        self.documents_scored += len(documents)
         return [float(v) for v in values]
 
 

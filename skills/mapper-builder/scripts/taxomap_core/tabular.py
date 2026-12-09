@@ -211,33 +211,25 @@ def read_records(
     )
 
 
-def write_jsonl(path: str | Path, records: Iterable[dict[str, Any]]) -> int:
+def write_jsonl(path: str | Path, records: Iterable[dict[str, Any]]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
     with open(path, "w", encoding="utf-8") as handle:
         for record in records:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-            count += 1
-    return count
 
 
-def write_csv(path: str | Path, records: list[dict[str, Any]], columns: list[str] | None = None) -> int:
+def write_csv(path: str | Path, records: list[dict[str, Any]], columns: list[str] | None = None) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if columns is None:
-        columns = []
-        for record in records:
-            for key in record:
-                if key not in columns:
-                    columns.append(key)
+        columns = list(dict.fromkeys(key for record in records for key in record))
     # utf-8-sig so Excel opens accented text correctly.
     with open(path, "w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         for record in records:
             writer.writerow({k: ("" if v is None else v) for k, v in record.items()})
-    return len(records)
 
 
 def markdown_table(rows: list[dict[str, Any]], columns: list[str] | None = None) -> str:

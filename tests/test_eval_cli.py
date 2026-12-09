@@ -2,22 +2,14 @@ from __future__ import annotations
 
 import csv
 import json
-import sys
 
 import pytest
 
-from conftest import EXAMPLE, SKILL, write_config
+from conftest import EXAMPLE, run, write_config
 from taxomap_core.config import load_config
 from taxomap_core.engine import Mapper
-from taxomap_core.evaluate import evaluate, load_gold, sample_for_labeling, tune, wilson_lower
+from taxomap_core.evaluate import evaluate, load_gold, sample_for_labeling, tune
 from taxomap_core.util import TaxomapError
-
-sys.path.insert(0, str(SKILL / "scripts"))
-import taxomap  # noqa: E402
-
-
-def run(*argv: str) -> int:
-    return taxomap.main(list(argv))
 
 
 def test_load_gold_handles_none_alternatives_and_blanks(tmp_path):
@@ -27,12 +19,6 @@ def test_load_gold_handles_none_alternatives_and_blanks(tmp_path):
     assert [g["expected"] for g in gold] == [{"X1"}, set(), {"X1", "X2"}]
     with pytest.raises(TaxomapError, match="needs columns"):
         load_gold(EXAMPLE / "inputs.csv")
-
-
-def test_wilson_lower_bound():
-    assert wilson_lower(0, 0) == 0.0
-    assert 0.5 < wilson_lower(10, 10) < 0.8
-    assert wilson_lower(950, 1000) == pytest.approx(0.9347, abs=1e-3)
 
 
 def test_evaluate_reports_ladder_and_outcomes(indexed):

@@ -359,7 +359,7 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
 
     config = _config(args)
     project = config.root.resolve()
-    concepts = sum(1 for _ in open(config.path(config["taxonomy"]["path"]), encoding="utf-8"))
+    concepts = sum(1 for _ in open(config.taxonomy_path, encoding="utf-8"))
     taxonomy = config["taxonomy"]["name"] or project.name
     name = args.name or "map-to-" + (re.sub(r"[^a-z0-9]+", "-", taxonomy.lower()).strip("-")[:40] or "taxonomy")
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 64:
@@ -380,7 +380,7 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
         stages.append("- Environment variables (not included; set them in the environment or in `mapper/.env`): "
                       + ", ".join(f"`{k}`" for k in env))
     accuracy = ("measured on checked examples; see `mapper/calibration.json`."
-                if config.path("calibration.json").is_file()
+                if config.calibration_path.is_file()
                 else "not measured yet (no checked examples); matches without a judge are estimated.")
     description = args.description or (
         f"Maps texts to {taxonomy}: one text in, the matching {taxonomy} entry out (or unsure / no match), "
@@ -393,9 +393,7 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
         taxonomy=taxonomy, concepts=concepts, run=run, settings="\n".join(stages), accuracy=accuracy,
     )
     target, notes = export_skill(
-        config, args.dir, name, args.force, Path(__file__).resolve().parent,
-        lambda folder: (folder / "SKILL.md").write_text(skill_md, encoding="utf-8"),
-    )
+        config, args.dir, name, args.force, Path(__file__).resolve().parent, skill_md)
     extra = "".join(f"\nNote: {n}." for n in notes)
     emit(args, {"skill": str(target), "name": name, "project": str(project), "packages": packages,
                 "environment": env, "notes": notes},
@@ -562,7 +560,7 @@ def cmd_tune(args: argparse.Namespace) -> None:
 def cmd_learn(args: argparse.Namespace) -> None:
     from collections import defaultdict
 
-    from taxomap_core.lexical import is_none
+    from taxomap_core.lexical import is_none, is_ok
     from taxomap_core.tabular import read_records, write_csv
     from taxomap_core.taxonomy import Taxonomy
 
@@ -591,7 +589,7 @@ def cmd_learn(args: argparse.Namespace) -> None:
             skipped += 1
             continue
         value = str(decision).strip()
-        if value.casefold() in {"ok", "y", "yes", "correct", "true", "1"}:
+        if is_ok(value):
             value = str(record.get("suggested_id") or "").strip()
             if not value:
                 problems.append(f"'{text}': marked ok but the row has no suggested_id")

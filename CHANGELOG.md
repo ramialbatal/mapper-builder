@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.2
+
+Leaner code, same behaviour (about 200 lines fewer).
+
+- Database stores share one search/score implementation.
+- Removed unused code: `to_numpy`, `check_alias_file`, `RESULT_COLUMNS`,
+  `Taxonomy.get` / `path_text`, judge and reranker `fingerprint`, `wilson_lower`
+  (use `wilson_interval(...)[0]`), `Cache.enabled`, unused parameters of `post_json`.
+- One helper each for: score rounding, judge verdicts, candidate records, JSONL
+  writing, embedder side settings, reviewer "ok" words; rerankers count calls once.
+- Tests share one CLI helper; duplicate tests removed. CI runs only the tests that
+  need real models or PostgreSQL in those jobs.
+
 ## 0.3.1
 
 Fixes from a code review of the mapper export.

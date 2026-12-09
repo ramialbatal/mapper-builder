@@ -75,9 +75,8 @@ def test_local_store_metrics(tmp_path, metric):
     assert load_rows(tmp_path)[0]["row_id"] == "c0#0"
     if metric == "euclidean":
         assert hits[0][0].score <= 0
-    brute = QUERIES @ VECTORS.T
-    if metric != "euclidean":
-        assert hits[0][0].score == pytest.approx(float(brute[0].max()) if metric == "dot" else hits[0][0].score, abs=1e-4)
+    if metric == "dot":
+        assert hits[0][0].score == pytest.approx(float((QUERIES @ VECTORS.T)[0].max()), abs=1e-4)
 
 
 def test_local_store_dimension_mismatch_is_explained(tmp_path):

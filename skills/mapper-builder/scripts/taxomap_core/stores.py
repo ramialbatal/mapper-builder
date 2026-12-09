@@ -28,6 +28,7 @@ from typing import Any
 
 import numpy as np
 
+from .tabular import write_jsonl
 from .util import TaxomapError, batched, get_secret, log, require
 
 OVERSAMPLE = 5  # rows fetched per requested concept, before collapsing rows to concepts
@@ -78,6 +79,29 @@ class VectorStore:
 
     def close(self) -> None:
         pass
+
+
+class _QueryStore(VectorStore):
+    """A database backend: subclasses implement `_query`, search and score come from here."""
+
+    def _query(self, vector: np.ndarray, limit: int, concept_filter: list[str] | None) -> list[tuple[str, str, float]]:
+        raise NotImplementedError
+
+    def _sign(self, score: float) -> float:  # higher is better everywhere; distances are negated
+        return -score if self.metric == "euclidean" else score
+
+    def search(self, queries: np.ndarray, k: int) -> list[list[Hit]]:
+        return [_collapse(self._query(q, k * OVERSAMPLE, None), k) for q in queries]
+
+    def score(self, queries: np.ndarray, concept_ids: list[list[str]]) -> list[dict[str, Hit]]:
+        out = []
+        for q, wanted in zip(queries, concept_ids):
+            if not wanted:
+                out.append({})
+                continue
+            hits = _collapse(self._query(q, max(50, len(wanted) * 20), wanted), len(wanted))
+            out.append({h.concept_id: h for h in hits})
+        return out
 
     def _url(self, purpose: str, required: bool = True) -> str | None:
         if self.cfg.get("url_env"):
@@ -192,7 +216,7 @@ class LocalStore(VectorStore):
 # --------------------------------------------------------------------------- #
 
 
-class QdrantStore(VectorStore):
+class QdrantStore(_QueryStore):
     backend = "qdrant"
 
     def __init__(self, cfg: dict[str, Any], index_dir: Path, metric: str):
@@ -230,9 +254,6 @@ class QdrantStore(VectorStore):
                 wait=True,
             )
 
-    def _sign(self, score: float) -> float:
-        return -score if self.metric == "euclidean" else score
-
     def _query(self, vector: np.ndarray, limit: int, concept_filter: list[str] | None) -> list[tuple[str, str, float]]:
         m = self._models
         query_filter = None
@@ -242,19 +263,6 @@ class QdrantStore(VectorStore):
             self._collection, query=vector.tolist(), limit=limit, with_payload=True, query_filter=query_filter
         ).points
         return [(p.payload["row_id"], p.payload["concept_id"], self._sign(p.score)) for p in points]
-
-    def search(self, queries: np.ndarray, k: int) -> list[list[Hit]]:
-        return [_collapse(self._query(q, k * OVERSAMPLE, None), k) for q in queries]
-
-    def score(self, queries: np.ndarray, concept_ids: list[list[str]]) -> list[dict[str, Hit]]:
-        out = []
-        for q, wanted in zip(queries, concept_ids):
-            if not wanted:
-                out.append({})
-                continue
-            hits = _collapse(self._query(q, max(50, len(wanted) * 20), wanted), len(wanted))
-            out.append({h.concept_id: h for h in hits})
-        return out
 
     def count(self) -> int:
         return int(self._client.count(self._collection, exact=True).count)
@@ -268,7 +276,7 @@ class QdrantStore(VectorStore):
 # --------------------------------------------------------------------------- #
 
 
-class PgVectorStore(VectorStore):
+class PgVectorStore(_QueryStore):
     backend = "pgvector"
     _OPS = {"cosine": "<=>", "dot": "<#>", "euclidean": "<->"}
     _INDEX_OPS = {"cosine": "vector_cosine_ops", "dot": "vector_ip_ops", "euclidean": "vector_l2_ops"}
@@ -338,19 +346,6 @@ class PgVectorStore(VectorStore):
             cur.execute(sql, {"q": self._literal(vector), "ids": concept_filter, "limit": limit})
             return [(r[0], r[1], float(r[2])) for r in cur.fetchall()]
 
-    def search(self, queries: np.ndarray, k: int) -> list[list[Hit]]:
-        return [_collapse(self._query(q, k * OVERSAMPLE, None), k) for q in queries]
-
-    def score(self, queries: np.ndarray, concept_ids: list[list[str]]) -> list[dict[str, Hit]]:
-        out = []
-        for q, wanted in zip(queries, concept_ids):
-            if not wanted:
-                out.append({})
-                continue
-            hits = _collapse(self._query(q, max(50, len(wanted) * 20), wanted), len(wanted))
-            out.append({h.concept_id: h for h in hits})
-        return out
-
     def count(self) -> int:
         with self._conn.cursor() as cur:
             cur.execute(f"SELECT count(*) FROM {self._table}")
@@ -365,7 +360,7 @@ class PgVectorStore(VectorStore):
 # --------------------------------------------------------------------------- #
 
 
-class PineconeStore(VectorStore):
+class PineconeStore(_QueryStore):
     backend = "pinecone"
 
     def __init__(self, cfg: dict[str, Any], index_dir: Path, metric: str):
@@ -438,22 +433,8 @@ class PineconeStore(VectorStore):
         response = self._open().query(
             vector=vector.tolist(), top_k=min(limit, 10_000), include_metadata=True, namespace=self._namespace, **kwargs
         )
-        sign = -1.0 if self.metric == "euclidean" else 1.0
         matches = response["matches"] if isinstance(response, dict) else response.matches
-        return [(m["metadata"]["row_id"], m["metadata"]["concept_id"], sign * float(m["score"])) for m in matches]
-
-    def search(self, queries: np.ndarray, k: int) -> list[list[Hit]]:
-        return [_collapse(self._query(q, k * OVERSAMPLE, None), k) for q in queries]
-
-    def score(self, queries: np.ndarray, concept_ids: list[list[str]]) -> list[dict[str, Hit]]:
-        out = []
-        for q, wanted in zip(queries, concept_ids):
-            if not wanted:
-                out.append({})
-                continue
-            hits = _collapse(self._query(q, max(50, len(wanted) * 20), wanted), len(wanted))
-            out.append({h.concept_id: h for h in hits})
-        return out
+        return [(m["metadata"]["row_id"], m["metadata"]["concept_id"], self._sign(float(m["score"]))) for m in matches]
 
     def count(self) -> int:
         stats = self._open().describe_index_stats()
@@ -469,7 +450,7 @@ class PineconeStore(VectorStore):
 # --------------------------------------------------------------------------- #
 
 
-class ChromaStore(VectorStore):
+class ChromaStore(_QueryStore):
     backend = "chroma"
 
     def __init__(self, cfg: dict[str, Any], index_dir: Path, metric: str):
@@ -529,19 +510,6 @@ class ChromaStore(VectorStore):
             for row_id, meta, distance in zip(result["ids"][0], result["metadatas"][0], result["distances"][0])
         ]
 
-    def search(self, queries: np.ndarray, k: int) -> list[list[Hit]]:
-        return [_collapse(self._query(q, k * OVERSAMPLE, None), k) for q in queries]
-
-    def score(self, queries: np.ndarray, concept_ids: list[list[str]]) -> list[dict[str, Hit]]:
-        out = []
-        for q, wanted in zip(queries, concept_ids):
-            if not wanted:
-                out.append({})
-                continue
-            hits = _collapse(self._query(q, max(50, len(wanted) * 20), wanted), len(wanted))
-            out.append({h.concept_id: h for h in hits})
-        return out
-
     def count(self) -> int:
         return int(self._open().count())
 
@@ -567,10 +535,7 @@ def make_store(cfg: dict[str, Any], index_dir: Path, metric: str) -> VectorStore
 
 
 def save_rows(index_dir: Path, rows: list[dict[str, Any]]) -> None:
-    index_dir.mkdir(parents=True, exist_ok=True)
-    with open(index_dir / "rows.jsonl", "w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    write_jsonl(index_dir / "rows.jsonl", rows)
 
 
 def load_rows(index_dir: Path) -> list[dict[str, Any]]:

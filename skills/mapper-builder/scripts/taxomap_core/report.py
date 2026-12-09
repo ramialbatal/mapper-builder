@@ -10,19 +10,11 @@ from typing import Any
 
 from .engine import Mapper
 from .tabular import markdown_table, write_csv, write_jsonl
-
-RESULT_COLUMNS = [
-    "match_id", "match_label", "match_path", "decision", "stage", "score", "margin",
-    "confidence", "relation", "rationale", "matched_via", "flags",
-]
+from .util import round_score as _round
 
 
 def timestamp() -> str:
     return _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-
-
-def _round(value: Any, digits: int = 4) -> Any:
-    return round(float(value), digits) if isinstance(value, (int, float)) and value is not None else value
 
 
 def discards_unsure(mapper: Mapper) -> bool:
@@ -105,10 +97,7 @@ def _queue_rows(results: list[dict[str, Any]], ids: list[str] | None, mapper: Ma
         if result["decision"] != decision or key in seen:
             continue
         seen.add(key)
-        options = []
-        for candidate in result["candidates"][:5]:
-            concept = mapper.taxonomy.concepts[candidate["id"]]
-            options.append(f"{candidate['id']} :: {concept['label']}")
+        options = [f"{c['id']} :: {mapper.taxonomy.concepts[c['id']]['label']}" for c in result["candidates"][:5]]
         row: dict[str, Any] = {"text": result["text"], "context": result["context"] or "", "occurrences": frequency[key]}
         if ids is not None:
             mine = row_ids.get(key, [])
@@ -138,9 +127,7 @@ def write_run(run_dir: Path, records: list[dict[str, Any]], results: list[dict[s
     flat_rows = []
     for record, result in zip(records, results):
         flat = flat_result(result, mapper, alternatives)
-        merged: dict[str, Any] = {}
-        for key, value in record.items():
-            merged[f"{key}_input" if key in flat else key] = value
+        merged = {f"{key}_input" if key in flat else key: value for key, value in record.items()}
         merged.update(flat)
         flat_rows.append(merged)
     write_csv(run_dir / "mappings.csv", flat_rows)
@@ -208,7 +195,7 @@ def run_report(summary: dict[str, Any]) -> str:
         f"- Input: `{summary['input']}` (column `{summary['text_column']}`), {summary['rows']} rows, "
         f"{summary['distinct_strings']} distinct strings"
         + (f" ({summary['distinct_text_context_pairs']} distinct string + context pairs)"
-           if summary.get("distinct_text_context_pairs", summary["distinct_strings"]) != summary["distinct_strings"] else ""),
+           if summary["distinct_text_context_pairs"] != summary["distinct_strings"] else ""),
         f"- Taxonomy: {summary['taxonomy'].get('name') or 'unnamed'}"
         f"{' (version: ' + str(summary['taxonomy']['version']) + ')' if summary['taxonomy'].get('version') else ''}, "
         f"{summary['index']['concepts']} concepts",
@@ -252,7 +239,7 @@ def run_report(summary: dict[str, Any]) -> str:
         "- `mappings.jsonl`: full audit detail, including every candidate and its scores",
         f"- `review_queue.csv`: {summary['review_queue_rows']} distinct strings that need a human decision; "
         "fill `correct_id` (a concept id, `ok` for the suggestion, or `NONE`) and feed it back with `taxomap.py learn`",
-        f"- `no_match.csv`: {summary.get('no_match_rows', 0)} distinct strings judged to have no entry, most frequent "
+        f"- `no_match.csv`: {summary['no_match_rows']} distinct strings judged to have no entry, most frequent "
         "first; skim it for gaps in the taxonomy, and correct a miss by filling `correct_id` and running `learn`",
         "- `run.json`: settings, usage and counts for this run",
     ]
@@ -280,12 +267,12 @@ def run_report(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def eval_report(report: dict[str, Any], title: str = "Evaluation") -> str:
+def eval_report(report: dict[str, Any]) -> str:
     def pct(value: Any) -> str:
         return "n/a" if value is None else f"{value:.1%}"
 
     lines = [
-        f"# {title}",
+        "# Evaluation",
         "",
         f"{report['n']} gold examples: {report['in_taxonomy']} with a concept, {report['expected_none']} expected NONE.",
         "",
@@ -297,11 +284,7 @@ def eval_report(report: dict[str, Any], title: str = "Evaluation") -> str:
         row = {"stage": stage}
         row.update({key: pct(value) if key != "mrr" else f"{value:.3f}" for key, value in metrics.items()})
         stage_rows.append(row)
-    columns = ["stage"]
-    for row in stage_rows:
-        for key in row:
-            if key not in columns:
-                columns.append(key)
+    columns = list(dict.fromkeys(key for row in stage_rows for key in row))
     lines += [markdown_table(stage_rows, columns) if stage_rows else "(no string reached retrieval)", ""]
     lines += [
         "Measured on the examples that have a concept. accuracy@1: the right concept is ranked first. "

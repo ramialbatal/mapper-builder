@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import csv
 import json
-import sys
 
 import pytest
 
-from conftest import SKILL, write_config
+import taxomap
+from conftest import run, write_config
 from taxomap_core.config import load_config
 from taxomap_core.engine import Mapper, Query
 from taxomap_core.evaluate import (
@@ -22,13 +22,6 @@ from taxomap_core.evaluate import (
     wilson_interval,
 )
 from taxomap_core.lexical import Aliases
-
-sys.path.insert(0, str(SKILL / "scripts"))
-import taxomap  # noqa: E402
-
-
-def run(*argv: str) -> int:
-    return taxomap.main(list(argv))
 
 
 def read_csv(path) -> list[dict[str, str]]:
@@ -220,7 +213,8 @@ def test_wilson_interval():
     assert wilson_interval(0, 0) == (0.0, 1.0)
     low, high = wilson_interval(57, 60)
     assert low == pytest.approx(0.863, abs=2e-3) and high == pytest.approx(0.983, abs=2e-3)
-    assert wilson_interval(10, 10)[1] == 1.0
+    assert wilson_interval(10, 10)[1] == 1.0 and 0.5 < wilson_interval(10, 10)[0] < 0.8
+    assert wilson_interval(950, 1000)[0] == pytest.approx(0.9347, abs=1e-3)
 
 
 def test_random_sample_is_reproducible_and_says_so(indexed, capsys):

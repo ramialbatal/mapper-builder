@@ -6,23 +6,17 @@ from __future__ import annotations
 
 import csv
 import json
-import shutil
 import sys
 import types
 
 import pytest
 
-from conftest import SKILL, write_config
-from taxomap import main as cli
+from conftest import SKILL, run, write_config
 from taxomap_core.config import load_config
 from taxomap_core.engine import Mapper, Query
 from taxomap_core.judge import LlamaCppJudge, make_judge
 from taxomap_core.matcher import load, required_packages
 from taxomap_core.util import TaxomapError
-
-
-def run(*args: str) -> int:
-    return cli(list(args))
 
 
 def test_python_matcher_answers_one_text(indexed):
@@ -80,19 +74,6 @@ def test_export_skill_writes_a_usable_skill(indexed, tmp_path, capsys):
     assert run("export-skill", "-c", str(indexed), "--dir", str(skills), "--force", "--name", "my-codes") == 0
     assert (skills / "my-codes" / "SKILL.md").is_file()
     assert run("export-skill", "-c", str(indexed), "--dir", str(skills), "--name", "Bad Name") == 2
-
-
-def test_exported_mapper_runs_on_its_own(indexed, tmp_path_factory, monkeypatch, capsys):
-    skills = tmp_path_factory.mktemp("skills")
-    assert run("export-skill", "-c", str(indexed), "--dir", str(skills), "--name", "moved") == 0
-    moved = tmp_path_factory.mktemp("elsewhere") / "moved"
-    shutil.move(str(skills / "moved"), moved)
-    shutil.rmtree(indexed)  # the original project is gone
-    monkeypatch.chdir(moved)
-    capsys.readouterr()
-    assert run("match", "-c", "mapper", "python", "--json") == 0
-    answer = json.loads(capsys.readouterr().out)
-    assert answer["status"] == "matched" and answer["text"] == "python"
 
 
 def test_required_packages_follow_the_settings(indexed):
@@ -199,7 +180,7 @@ def test_default_local_reranker(tmp_path):
         pytest.skip(f"model could not be downloaded: {exc}")
     scores = reranker.score("french press", ["Printing Presses", "French Presses", "Televisions"])
     assert max(range(3), key=lambda i: scores[i]) == 1
-    assert reranker.fingerprint()["model"] == "BAAI/bge-reranker-v2-m3-int8"
+    assert reranker.model == "BAAI/bge-reranker-v2-m3-int8"
 
 
 def test_template_lists_the_new_settings():

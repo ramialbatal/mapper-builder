@@ -131,13 +131,7 @@ def batched(items: Sequence[Any], size: int) -> Iterator[Sequence[Any]]:
 
 
 def unique(items: Iterable[Any]) -> list[Any]:
-    seen: set[Any] = set()
-    out: list[Any] = []
-    for item in items:
-        if item not in seen:
-            seen.add(item)
-            out.append(item)
-    return out
+    return list(dict.fromkeys(items))
 
 
 # --------------------------------------------------------------------------- #
@@ -186,3 +180,8 @@ def get_secret(env_name: str | None, purpose: str, required: bool = True) -> str
             "to taxomap.yaml (keep .env out of version control). Never paste keys into chat."
         )
     return value or None
+
+
+def round_score(value: Any) -> Any:
+    """Scores in outputs: four decimals; anything that is not a number is left as is."""
+    return round(float(value), 4) if isinstance(value, (int, float)) else value
