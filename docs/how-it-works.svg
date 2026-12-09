@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1316" viewBox="0 0 900 1316" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="How it works: known answers and exact names first, then search, optional reranker and LLM judge, then a decision: matched, review or no match. Reviewed answers are remembered.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#6e7681"/></marker><marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#56d364"/></marker><marker id="aa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#e3b341"/></marker></defs>
+<rect width="900" height="1316" rx="20" fill="#0d1117"/>
+<text x="450.0" y="70" text-anchor="middle" font-size="40" font-weight="800" fill="#f0f6fc">How a string gets mapped</text>
+<defs><linearGradient id="cost" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#56d364"/><stop offset="1" stop-color="#f0883e"/></linearGradient></defs>
+<rect x="40" y="280" width="8" height="776" rx="4" fill="url(#cost)"/>
+<text x="30" y="320" font-size="18" fill="#8b949e" text-anchor="middle" transform="rotate(-90 30 320)">cheap</text>
+<text x="30" y="1016" font-size="18" fill="#8b949e" text-anchor="middle" transform="rotate(-90 30 1016)">costly</text>
+<rect x="90" y="130" width="560" height="96" rx="16" fill="#161b22" stroke="#79c0ff" stroke-width="2.5"/>
+<circle cx="136" cy="178.0" r="22" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+<text x="136" y="186.0" text-anchor="middle" font-size="22" font-weight="700" fill="#79c0ff">1</text>
+<text x="180" y="172" font-size="30" font-weight="700" fill="#f0f6fc">Your text</text>
+<text x="180" y="206" font-size="21" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">e.g. "55in oled tv"</text>
+<path d="M370.0 230V264" stroke="#6e7681" stroke-width="3" marker-end="url(#ar)"/>
+<rect x="90" y="270" width="560" height="96" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2.5"/>
+<circle cx="136" cy="318.0" r="22" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+<text x="136" y="326.0" text-anchor="middle" font-size="22" font-weight="700" fill="#79c0ff">2</text>
+<text x="180" y="312" font-size="30" font-weight="700" fill="#f0f6fc">Known answer?</text>
+<text x="180" y="346" font-size="21" fill="#8b949e">strings you approved before</text>
+<path d="M650 318.0H702" stroke="#56d364" stroke-width="3" marker-end="url(#ag)"/>
+<text x="676" y="306.0" text-anchor="middle" font-size="18" fill="#56d364">yes</text>
+<rect x="710" y="294.0" width="140" height="48" rx="24" fill="#12261a" stroke="#56d364" stroke-width="2.5"/>
+<text x="780" y="326.0" text-anchor="middle" font-size="22" font-weight="700" fill="#56d364">✓ matched</text>
+<path d="M370.0 370V404" stroke="#6e7681" stroke-width="3" marker-end="url(#ar)"/>
+<text x="384.0" y="395" font-size="18" fill="#8b949e">no</text>
+<rect x="90" y="410" width="560" height="96" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2.5"/>
+<circle cx="136" cy="458.0" r="22" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+<text x="136" y="466.0" text-anchor="middle" font-size="22" font-weight="700" fill="#79c0ff">3</text>
+<text x="180" y="452" font-size="30" font-weight="700" fill="#f0f6fc">Exact name or synonym?</text>
+<text x="180" y="486" font-size="21" fill="#8b949e">same words as an entry</text>
+<path d="M650 458.0H702" stroke="#56d364" stroke-width="3" marker-end="url(#ag)"/>
+<text x="676" y="446.0" text-anchor="middle" font-size="18" fill="#56d364">yes</text>
+<rect x="710" y="434.0" width="140" height="48" rx="24" fill="#12261a" stroke="#56d364" stroke-width="2.5"/>
+<text x="780" y="466.0" text-anchor="middle" font-size="22" font-weight="700" fill="#56d364">✓ matched</text>
+<path d="M370.0 510V544" stroke="#6e7681" stroke-width="3" marker-end="url(#ar)"/>
+<text x="384.0" y="535" font-size="18" fill="#8b949e">no</text>
+<rect x="90" y="550" width="560" height="96" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2.5"/>
+<circle cx="136" cy="598.0" r="22" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+<text x="136" y="606.0" text-anchor="middle" font-size="22" font-weight="700" fill="#79c0ff">4</text>
+<text x="180" y="592" font-size="30" font-weight="700" fill="#f0f6fc">Search the list</text>
+<text x="180" y="626" font-size="21" fill="#8b949e">by meaning and by keywords</text>
+<path d="M370.0 650V684" stroke="#6e7681" stroke-width="3" marker-end="url(#ar)"/>
+<rect x="90" y="690" width="560" height="96" rx="16" fill="#161b22" stroke="#6e7681" stroke-width="2.5" stroke-dasharray="9 7"/>
+<circle cx="136" cy="738.0" r="22" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+<text x="136" y="746.0" text-anchor="middle" font-size="22" font-weight="700" fill="#79c0ff">5</text>
+<text x="180" y="732" font-size="30" font-weight="700" fill="#f0f6fc">Reranker</text>
+<text x="180" y="766" font-size="21" fill="#8b949e">re-reads the best candidates</text>
+<rect x="522" y="706" width="110" height="30" rx="15" fill="#21262d"/>
+<text x="577" y="727" text-anchor="middle" font-size="18" fill="#8b949e">optional</text>
+<path d="M370.0 790V824" stroke="#6e7681" stroke-width="3" marker-end="url(#ar)"/>
+<rect x="90" y="830" width="560" height="96" rx="16" fill="#161b22" stroke="#6e7681" stroke-width="2.5" stroke-dasharray="9 7"/>
+<circle cx="136" cy="878.0" r="22" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+<text x="136" y="886.0" text-anchor="middle" font-size="22" font-weight="700" fill="#79c0ff">6</text>
+<text x="180" y="872" font-size="30" font-weight="700" fill="#f0f6fc">LLM judge</text>
+<text x="180" y="906" font-size="21" fill="#8b949e">picks one, says why in a sentence</text>
+<rect x="522" y="846" width="110" height="30" rx="15" fill="#21262d"/>
+<text x="577" y="867" text-anchor="middle" font-size="18" fill="#8b949e">optional</text>
+<path d="M370.0 930V964" stroke="#6e7681" stroke-width="3" marker-end="url(#ar)"/>
+<rect x="90" y="970" width="560" height="96" rx="16" fill="#161b22" stroke="#30363d" stroke-width="2.5"/>
+<circle cx="136" cy="1018.0" r="22" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+<text x="136" y="1026.0" text-anchor="middle" font-size="22" font-weight="700" fill="#79c0ff">7</text>
+<text x="180" y="1012" font-size="30" font-weight="700" fill="#f0f6fc">Decide</text>
+<text x="180" y="1046" font-size="21" fill="#8b949e">with limits tuned on your examples</text>
+<path d="M370.0 1070L190.0 1148" stroke="#6e7681" stroke-width="3" fill="none" marker-end="url(#ar)"/>
+<rect x="75.0" y="1156" width="230" height="62" rx="31" fill="#12261a" stroke="#56d364" stroke-width="2.5"/>
+<text x="190.0" y="1196" text-anchor="middle" font-size="26" font-weight="700" fill="#56d364">✓ Matched</text>
+<text x="190.0" y="1252" text-anchor="middle" font-size="20" fill="#8b949e">used automatically</text>
+<path d="M370.0 1070L450.0 1148" stroke="#6e7681" stroke-width="3" fill="none" marker-end="url(#ar)"/>
+<rect x="335.0" y="1156" width="230" height="62" rx="31" fill="#2a2210" stroke="#e3b341" stroke-width="2.5"/>
+<text x="450.0" y="1196" text-anchor="middle" font-size="26" font-weight="700" fill="#e3b341">? Review</text>
+<text x="450.0" y="1252" text-anchor="middle" font-size="20" fill="#8b949e">a person checks</text>
+<path d="M370.0 1070L710.0 1148" stroke="#6e7681" stroke-width="3" fill="none" marker-end="url(#ar)"/>
+<rect x="595.0" y="1156" width="230" height="62" rx="31" fill="#2d1416" stroke="#f85149" stroke-width="2.5"/>
+<text x="710.0" y="1196" text-anchor="middle" font-size="26" font-weight="700" fill="#f85149">✕ No match</text>
+<text x="710.0" y="1252" text-anchor="middle" font-size="20" fill="#8b949e">not in the list</text>
+<path d="M450.0 1266V1298" stroke="none"/>
+<path d="M535.0 1156C535.0 1116 870 1116 870 1066V388H590V374" stroke="#e3b341" stroke-width="3" stroke-dasharray="8 7" fill="none" marker-end="url(#aa)"/>
+<text x="856" y="668.0" font-size="19" fill="#e3b341" text-anchor="middle" transform="rotate(-90 856 668.0)">reviewed answers are remembered</text>
+</svg>

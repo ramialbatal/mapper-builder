@@ -100,21 +100,7 @@ That is where everyone starts, and it leaves a lot on the table:
 
 ## How it works
 
-```mermaid
-flowchart LR
-    S["input string"] --> A{"alias?"}
-    A -- yes --> M["matched"]
-    A -- no --> E{"exact label<br/>or synonym?"}
-    E -- yes --> M
-    E -- no --> R["embedding search<br/>+ keyword fusion"]
-    R --> RR["reranker<br/><i>optional</i>"]
-    RR --> J["LLM judge<br/><i>optional</i>"]
-    J --> D{"calibrated<br/>decision"}
-    D --> M
-    D --> RV["review queue"]
-    D --> N["no match"]
-    RV -. "reviewed, then learned" .-> A
-```
+<p align="center"><img src="docs/how-it-works.svg" alt="How a string gets mapped: known answers and exact names first, then search by meaning and keywords, an optional reranker and an optional LLM judge, then a decision: matched, review or no match. Reviewed answers are remembered for next time." width="520"></p>
 
 Cheap steps come first, so most of the volume never reaches the expensive ones. The
 skill decides *with you, from measurements* which optional steps are worth their
