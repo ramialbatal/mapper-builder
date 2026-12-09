@@ -18,6 +18,7 @@ Typical order:
   ingest    convert the taxonomy source into taxonomy.jsonl
   index     embed the taxonomy and store the vectors
   query     map one string and show the candidates (smoke test)
+  match     the finished matcher: text in, taxonomy entry out (one line or JSON per text)
   sample    pick strings worth labeling to start a gold set
   eval      measure accuracy on a gold set, stage by stage
   tune      calibrate accept / reject thresholds on a gold set
@@ -26,6 +27,7 @@ Typical order:
   audit     draw a random sample of a run's decisions to check by hand, then score it
   score     score the output of another matcher against the same gold set
   status    show the state of a project and check its settings
+  export-skill  write a small skill that lets any agent use this project's matcher
 
 Summaries go to stdout, progress to stderr. Add --json for machine-readable output.
 """
@@ -259,6 +261,138 @@ def cmd_query(args: argparse.Namespace) -> None:
         blocks.append(head)
     mapper.close()
     emit(args, payload, "\n\n".join(blocks))
+
+
+def cmd_match(args: argparse.Namespace) -> None:
+    from taxomap_core.matcher import Matcher
+
+    texts = list(args.text)
+    if args.stdin:
+        texts += [line.rstrip("\n") for line in sys.stdin if line.strip()]
+    if not texts:
+        raise TaxomapError("Give at least one text, or --stdin with one text per line.")
+    with Matcher(args.config) as matcher:
+        answers = matcher.match_many(texts, [args.context] * len(texts))
+    lines = []
+    for answer in answers:
+        if answer["status"] == "matched":
+            if answer["answered_by"] == "judge" and answer.get("confidence"):
+                tail = f"  (judge, {answer['confidence']} confidence"
+            elif answer["score"] is not None:
+                tail = f"  ({answer['answered_by']}, score {answer['score']}"
+            else:
+                tail = f"  ({answer['answered_by']}"
+            tail += ", estimated)" if answer["estimated"] else ")"
+            lines.append(f"{answer['text']}  ->  {answer['id']} :: {answer['label']}{tail}")
+        elif answer["status"] == "no_match":
+            lines.append(f"{answer['text']}  ->  no match")
+        else:
+            guess = answer.get("best_guess")
+            lines.append(f"{answer['text']}  ->  unsure" + (f" (best guess: {guess['id']} :: {guess['label']})"
+                                                            if guess else ""))
+    emit(args, answers[0] if len(answers) == 1 and not args.stdin else answers, "\n".join(lines))
+
+
+SKILL_TEMPLATE = """\
+---
+name: {name}
+description: {description}
+---
+
+# {title}
+
+A ready matcher for **{taxonomy}** ({concepts} entries), set up with the
+taxonomy-mapper skill. Use it whenever texts need to be matched, standardized or coded to
+{taxonomy}: one text or a whole column. Do not rebuild anything; just call it.
+
+## Match texts
+
+```bash
+{run} match -c "{project}" "first text" "second text" --json
+```
+
+One JSON object per text (a single object for one text):
+
+- `status`: `matched` (use `id` and `label`), `unsure` (nothing accepted; `best_guess`
+  holds the most likely entry when kept) or `no_match` (the taxonomy has no entry for it)
+- `estimated`: true when the match was accepted without measured thresholds
+- `score`, `answered_by` and `reason`: how the decision was made
+
+For many texts, pipe one per line with `--stdin`, or map a file and get a CSV with
+`{run} map -c "{project}" --input <file> --column <column>` (results in the run folder it
+prints; `match_id` / `match_label` are filled only for accepted rows).
+
+From Python:
+
+```python
+import sys
+sys.path.insert(0, "{scripts}")
+from taxomap_core.matcher import load
+
+with load("{project}") as matcher:
+    matcher.match("some text")                    # one text
+    matcher.match_many(["text one", "text two"])  # many, faster
+```
+
+## Settings
+
+{settings}
+
+To change a setting, edit `{project}/taxomap.yaml` (re-run `index` after changing the
+embedding model). Accuracy: {accuracy}
+"""
+
+
+def cmd_export_skill(args: argparse.Namespace) -> None:
+    import re
+
+    from taxomap_core.matcher import required_packages
+
+    config = _config(args)
+    project = config.root.resolve()
+    concepts = sum(1 for _ in open(config.path(config["taxonomy"]["path"]), encoding="utf-8"))
+    taxonomy = config["taxonomy"]["name"] or project.name
+    name = args.name or "map-to-" + (re.sub(r"[^a-z0-9]+", "-", taxonomy.lower()).strip("-")[:40] or "taxonomy")
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 64:
+        raise TaxomapError("--name must be lowercase letters, digits and single hyphens (at most 64 characters).")
+    target = Path(args.dir).expanduser().resolve() / name
+    if target.exists() and not args.force:
+        raise TaxomapError(f"{target} already exists; pass --force to replace it.")
+    scripts = target / "scripts"
+    if target.exists():
+        shutil.rmtree(target)
+    scripts.mkdir(parents=True)
+    here = Path(__file__).resolve().parent
+    shutil.copy2(here / "taxomap.py", scripts / "taxomap.py")
+    shutil.copytree(here / "taxomap_core", scripts / "taxomap_core",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    packages = required_packages(config)
+    script = scripts / "taxomap.py"
+    run = "uv run " + "".join(f"--with {p} " for p in packages) + f'"{script}"'
+    stages = [f"- Embedding model: {config['embedding']['provider']} {config['embedding']['model'] or ''}".rstrip()]
+    stages.append(f"- Reranker: {config['rerank']['provider']} {config['rerank']['model'] or 'default'}, top "
+                  f"{config['rerank']['top_n']}" if config["rerank"]["enabled"] else "- Reranker: off")
+    stages.append(f"- AI judge: {config['judge']['provider']} {config['judge']['model'] or 'default'}, top "
+                  f"{config['judge']['top_n']}" if config["judge"]["enabled"] else "- AI judge: off")
+    stages.append(f"- Unsure texts: {config['decision']['unsure']}")
+    if packages:
+        stages.append("- Needs: " + ", ".join(packages) + " (the `uv run --with` line above installs them; "
+                      "without uv: `pip install " + " ".join(packages) + " numpy pyyaml` and use `python`)")
+    calibration = config.path("calibration.json")
+    accuracy = ("measured on checked examples; see `" + str(calibration) + "`." if calibration.is_file()
+                else "not measured yet (no checked examples); matches without a judge are estimated.")
+    description = args.description or (
+        f"Maps texts to {taxonomy} with a ready, tested matcher: one text in, the matching {taxonomy} entry "
+        f"out, or unsure / no match. Use whenever a text, a list or a column of values needs to be matched, "
+        f"standardized, classified or coded to {taxonomy}, even if the user does not name this skill."
+    )
+    (target / "SKILL.md").write_text(SKILL_TEMPLATE.format(
+        name=name, description=description.replace("\n", " "), title=name.replace("-", " ").capitalize(),
+        taxonomy=taxonomy, concepts=concepts, run=run, project=project, scripts=scripts,
+        settings="\n".join(stages), accuracy=accuracy,
+    ), encoding="utf-8")
+    emit(args, {"skill": str(target), "name": name, "project": str(project), "packages": packages},
+         f"Wrote the skill '{name}' to {target}\nIt uses the project at {project}; keep that folder in place.")
 
 
 def cmd_map(args: argparse.Namespace) -> None:
@@ -790,6 +924,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top", type=int, default=5, help="candidates to display")
     p.add_argument("--run-dir", help="folder for judge hand-off files (agent judge only)")
     stage_flags(p)
+
+    p = add("match", cmd_match, "The finished matcher: map texts and print one answer per text.")
+    p.add_argument("text", nargs="*", help="text(s) to map")
+    p.add_argument("--context", help="context passed with every text")
+    p.add_argument("--stdin", action="store_true", help="also read texts from standard input, one per line")
+
+    p = add("export-skill", cmd_export_skill, "Write a small skill that lets any agent use this project's matcher.")
+    p.add_argument("--dir", required=True, help="skills folder to write into (for example ~/.claude/skills)")
+    p.add_argument("--name", help="skill name (default: map-to-<taxonomy name>)")
+    p.add_argument("--description", help="override the generated description")
+    p.add_argument("--force", action="store_true", help="replace an existing skill folder of that name")
 
     p = add("map", cmd_map, "Map every row of a file; write mappings, review queue and report.")
     p.add_argument("--input", required=True, help="CSV, TSV, JSON, JSONL, XLSX, Parquet or TXT (one string per line)")

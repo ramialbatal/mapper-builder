@@ -92,6 +92,24 @@ The reranker sees the string (plus the context column when given) and each
 candidate's card: label, synonyms, definition and path. It re-scores the top
 `rerank.top_n` candidates (default 25).
 
+Default, local, no key (question 3b). ONNX through fastembed, no PyTorch; the model
+(about 0.6 GB, multilingual) downloads on first use:
+
+```yaml
+rerank:
+  enabled: true
+  provider: fastembed
+  # model: BAAI/bge-reranker-v2-m3-int8   # the default; fastembed also has
+  # Xenova/ms-marco-MiniLM-L-12-v2 (English, 0.12 GB, much faster, weaker on short labels),
+  # BAAI/bge-reranker-base and jinaai/jina-reranker-v2-base-multilingual
+```
+
+Measured on 500 O*NET alternate job titles against 1,016 occupations (default
+embedding model, 4-core cloud machine): the right occupation came first for 37% of
+titles with the default reranker against 30% without it, at about 1.5 seconds per
+title for 25 candidates with long descriptions. O*NET is a hard test (many titles
+fit several occupations); the gain, not the level, is the point.
+
 Hosted:
 
 ```yaml
@@ -247,6 +265,37 @@ evaluation only pays for strings and candidate lists that are new.
 If a model declines to answer a row, the row goes to review flagged
 `judge_refused` with the top retrieval candidate as the suggestion. Nothing is
 dropped.
+
+## Local judge, in-process (no key, no server)
+
+The default judge (question 4b). A GGUF model runs inside the engine through
+`llama-cpp-python`; the answer is constrained to the JSON schema by a grammar, so it
+is always valid. Needs `llama-cpp-python` and `huggingface-hub` (`uv run --with
+llama-cpp-python --with huggingface-hub ...`); on some machines the install compiles
+for a few minutes.
+
+```yaml
+judge:
+  enabled: true
+  provider: llama-cpp
+  # model: unsloth/Qwen3-4B-Instruct-2507-GGUF   # the default (Apache-2.0, ~2.5 GB)
+  # file: "*Q4_K_M.gguf"                          # which file of the repository
+  # model_path: /path/to/model.gguf               # or a file you already have
+  # threads: 8                                    # default: all cores
+  top_n: 10
+```
+
+Any GGUF repository on Hugging Face works (`model` plus `file`). A smaller model such
+as `unsloth/Qwen3.5-2B-GGUF` (`file: "*Q4_K_M.gguf"`, ~1.3 GB) downloads faster.
+Checked by hand on four test cases (a TV, a warranty that fits no category, "PM"
+with context, a French press), both models answered all four correctly, including
+"none of these" for the warranty. On a 4-core cloud machine each answer took about
+15 seconds with the 4B model; a recent laptop is faster and a GPU much faster. The
+judge only sees texts not settled by a remembered answer or an exact name, once per
+distinct text, and its answers are cached.
+
+The same models also run in Ollama or LM Studio; point `provider: openai-compatible`
+at their URL instead (see above) when the user already has one running.
 
 ## Agent as judge (no API key)
 

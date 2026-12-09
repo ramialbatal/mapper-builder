@@ -111,10 +111,50 @@ class CrossEncoderReranker(Reranker):
         return [float(v) for v in values]
 
 
+class FastEmbedReranker(Reranker):
+    """Local ONNX cross-encoder through fastembed: no PyTorch, no key, downloaded on first use.
+
+    This is the default reranker. Scores are raw logits; only their order is used, and
+    thresholds from `tune` apply to them as to any other reranker.
+    """
+
+    DEFAULT_MODEL = "BAAI/bge-reranker-v2-m3-int8"
+
+    def __init__(self, cfg: dict[str, Any]):
+        super().__init__(cfg)
+        fastembed = require("fastembed", "fastembed", "the default local reranker (ONNX, no PyTorch)")
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+        self.model = cfg.get("model") or self.DEFAULT_MODEL
+        log(f"Loading local reranker {self.model} (downloaded on first use) ...")
+        try:
+            self._model = TextCrossEncoder(self.model)
+        except ValueError as exc:
+            names = sorted(m["model"] for m in TextCrossEncoder.list_supported_models())
+            raise TaxomapError(
+                f"fastembed does not provide the reranker '{self.model}'. It provides: " + ", ".join(names)
+                + ". For any other Hugging Face reranker use provider: cross-encoder."
+            ) from exc
+        del fastembed
+
+    def fingerprint(self) -> dict[str, Any]:
+        return {"provider": "fastembed", "model": self.model, "instruction": self.cfg.get("instruction")}
+
+    def score(self, query: str, documents: list[str]) -> list[float]:
+        if not documents:
+            return []
+        values = list(self._model.rerank(self._query(query), documents))
+        self.calls += 1
+        self.documents_scored += len(documents)
+        return [float(v) for v in values]
+
+
 def make_reranker(cfg: dict[str, Any]) -> Reranker:
     provider = cfg.get("provider")
     if provider in API_PRESETS:
         return ApiReranker(cfg)
     if provider == "cross-encoder":
         return CrossEncoderReranker(cfg)
+    if provider == "fastembed":
+        return FastEmbedReranker(cfg)
     raise TaxomapError(f"Unknown rerank provider: {provider!r}")

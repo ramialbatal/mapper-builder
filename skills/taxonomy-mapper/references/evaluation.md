@@ -1,7 +1,8 @@
 # Evaluation and calibration
 
-Read this in step 6 (gold set, reading the `eval` report), step 8 (`tune`) and
-step 9 (auditing a finished run).
+Read this in step 4 of SKILL.md (checked examples, reading `eval`, `tune`, or the
+estimated mode when examples are skipped), and when auditing a finished run. "Gold
+set" below means the checked examples.
 
 ## Contents
 
@@ -9,6 +10,7 @@ step 9 (auditing a finished run).
 - [Building the gold set](#building-the-gold-set)
 - [Reading the eval report](#reading-the-eval-report)
 - [Error playbook](#error-playbook)
+- [Without checked examples](#without-checked-examples)
 - [How much to trust a number](#how-much-to-trust-a-number)
 - [Calibrating thresholds with tune](#calibrating-thresholds-with-tune)
 - [Auditing a finished run](#auditing-a-finished-run)
@@ -177,6 +179,43 @@ takes the margin into account for that reason.
 
 Change one thing, run `eval`, compare, keep or revert. Several changes at once make
 it impossible to know what helped.
+
+## Without checked examples
+
+When the user skips the examples (question 5), nothing tells the engine which scores
+mean "right", so it estimates (`decision.without_examples: estimate`, the default):
+
+- Remembered answers and exact names are accepted as always.
+- A judge's `high`-confidence answers are accepted (`judge.auto_accept`); its other
+  answers are unsure.
+- Otherwise a match is accepted only when embedding search, keyword search and, if
+  on, the reranker all rank the same entry first, **and** its embedding similarity
+  leads the next entry by at least `decision.estimate_min_gap`. Such rows carry the
+  flag `estimated` (`estimated: true` in `match`).
+- Everything else is unsure (`review`), with its best guess unless
+  `decision.unsure: discard`.
+
+The lead is model-specific, so it is set only for the default embedding model
+(`BAAI/bge-small-en-v1.5`: 0.08). With any other model nothing beyond exact names and
+the judge is accepted until examples are checked, unless you set
+`decision.estimate_min_gap` yourself (and then say it is a guess).
+
+How it was chosen: 500 alternate job titles from O*NET 30.1 (CC BY 4.0), mapped to
+its 1,016 occupations described by title and description, with the default model.
+That is a hard test: the right occupation came first for only 30% of titles.
+
+| Rule | Share accepted | Of those, right |
+|---|---|---|
+| Methods agree, any lead | 37% | 55% |
+| Methods agree, lead at least 0.04 | 20% | 76% |
+| Methods agree, lead at least 0.08 (the default) | 10% | 88% |
+| Top similarity at least 0.90, no agreement needed | 4% | 95% |
+
+With the default reranker on, the agreement-plus-lead rule accepted 9% at 93%. On
+25 product titles against Google's product taxonomy it accepted 2, both right. So
+without examples, expect a small share of confident matches that are right most of
+the time, not a measured 95%. Say exactly that, and offer question 5 when the share
+or the stakes matter. Never quote these figures as the accuracy of the user's run.
 
 ## How much to trust a number
 

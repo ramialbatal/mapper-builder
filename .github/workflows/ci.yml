@@ -59,8 +59,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt fastembed
-      - name: Run the provider tests with a real small local model (downloads about 70 MB)
-        run: python -m pytest tests/test_providers.py
+      - name: Run the provider and matcher tests with the real local models (downloads about 0.7 GB)
+        run: python -m pytest tests/test_providers.py tests/test_matcher.py
 
   skill:
     runs-on: ubuntu-latest
@@ -69,15 +69,16 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Validate SKILL.md against the Agent Skills specification
         run: uvx --from skills-ref agentskills validate skills/taxonomy-mapper
-      - name: Run the bundled example end to end (no keys, no network models)
+      - name: Run the bundled example end to end (no keys; the default local model downloads once)
         run: |
           T=skills/taxonomy-mapper/scripts/taxomap.py
           E=skills/taxonomy-mapper/assets/example
-          uv run $T init --dir /tmp/demo
-          uv run $T ingest -c /tmp/demo --source $E/taxonomy.csv --id-col code --label-col name \
+          uv run --python 3.12 --with fastembed $T init --dir /tmp/demo
+          uv run --python 3.12 --with fastembed $T ingest -c /tmp/demo --source $E/taxonomy.csv --id-col code --label-col name \
             --synonyms-col alt_names --definition-col description --parent-col parent_code
-          uv run $T index -c /tmp/demo
-          uv run $T eval -c /tmp/demo --gold $E/gold.csv
-          uv run $T tune -c /tmp/demo --gold $E/gold.csv
-          uv run $T map -c /tmp/demo --input $E/inputs.csv --column skill_text --context-column source_sentence
-          uv run $T status -c /tmp/demo
+          uv run --python 3.12 --with fastembed $T index -c /tmp/demo
+          uv run --python 3.12 --with fastembed $T eval -c /tmp/demo --gold $E/gold.csv
+          uv run --python 3.12 --with fastembed $T tune -c /tmp/demo --gold $E/gold.csv
+          uv run --python 3.12 --with fastembed $T map -c /tmp/demo --input $E/inputs.csv --column skill_text --context-column source_sentence
+          uv run --python 3.12 --with fastembed $T status -c /tmp/demo
+          uv run --python 3.12 --with fastembed $T match -c /tmp/demo "python" "team leadership skills" --json

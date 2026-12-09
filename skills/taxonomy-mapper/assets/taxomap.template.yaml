@@ -18,10 +18,11 @@ representation:
   include: [label, synonyms, definition, path]
 
 embedding:
-  # Pick ONE block from references/embedding-models.md and paste it here.
-  # The offline baseline below works with no key and no download, but it only
-  # compares spelling. Use it to smoke-test the pipeline, not for real mappings.
-  provider: hashing
+  # The default: a small local model (free, no key, about 70 MB downloaded on first use;
+  # needs the fastembed package). For a Hugging Face model or an online service, replace
+  # this block with one from references/embedding-models.md and re-run `index`.
+  provider: fastembed
+  model: BAAI/bge-small-en-v1.5
 
 store:
   backend: local              # local | qdrant | pgvector | pinecone | chroma
@@ -38,15 +39,19 @@ retrieval:
 
 rerank:
   enabled: false
-  # provider: cohere | voyage | jina | tei | cross-encoder
+  provider: fastembed         # the default: a local reranker, no key (about 0.6 GB on first use)
+  # model: BAAI/bge-reranker-v2-m3-int8   # default; or another provider:
+  # provider: cross-encoder (any Hugging Face reranker) | cohere | voyage | jina | tei
   # model: ...
   # api_key_env: ...
   top_n: 25                   # how many retrieval candidates the reranker re-scores
 
 judge:
   enabled: false
-  # provider: anthropic | openai-compatible | agent
-  # model: ...
+  provider: llama-cpp         # the default: a local model run in-process, no key (about 2.5 GB on first use)
+  # model: unsloth/Qwen3-4B-Instruct-2507-GGUF   # default; any GGUF repository on Hugging Face
+  # file: "*Q4_K_M.gguf"                          # which file of that repository
+  # provider: openai-compatible (any URL: online, Ollama, LM Studio, vLLM) | anthropic | agent
   top_n: 10                   # how many candidates the judge sees
   when: always                # always | ambiguous (ambiguous needs calibrated thresholds)
   auto_accept: [high]         # judge confidence levels that are accepted without review
@@ -57,6 +62,9 @@ decision:
   accept_threshold: null
   reject_threshold: null
   min_margin: null
+  without_examples: estimate  # before tune: estimate (accept clear agreements, marked) | review (accept none)
+  estimate_min_gap: null      # null = the lead measured for the default models
+  unsure: keep                # keep (best guess and score kept, marked unsure) | discard (no guess written)
 
 output:
   alternatives: 3             # runner-up candidates written next to each match

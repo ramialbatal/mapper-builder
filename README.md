@@ -2,8 +2,8 @@
 
 <img src="docs/banner.svg" alt="taxonomy-mapper: messy text, mapped to your list, with a measured accuracy" width="760">
 
-**An agent skill that maps messy text onto a standard taxonomy, and tells you how
-often it is right.**
+**An agent skill that builds a matcher for messy text: one text in, the right
+taxonomy entry out. Local by default, no API key, seven quick questions.**
 
 <sub>Also called: entity normalization, entity linking, code mapping, ontology matching, record standardization.</sub>
 
@@ -18,8 +18,10 @@ often it is right.**
 
 You extracted `"haggling with suppliers"`, `"k8s"` and `"people mgmt"` from a pile of
 documents. Your taxonomy says `Negotiation`, `Container orchestration` and `People
-management`. This skill gets you from one to the other: your agent interviews you,
-sets up the pipeline, measures it on your data, and runs it.
+management`. This skill gets you from one to the other: your agent asks you seven
+quick questions, builds a matcher, measures it on your examples if you have a few
+minutes, and hands it over as a command, a Python function and a small skill of its
+own that any agent can call later.
 
 Works with Claude Code, Claude.ai, Cursor, Codex, Gemini CLI, GitHub Copilot,
 OpenCode and any other agent that reads the open [Agent Skills](https://agentskills.io)
@@ -32,20 +34,24 @@ Product titles mapped to [Google's product taxonomy](https://www.google.com/base
 
 ```
 You:    Map the titles in products.csv to the Google product taxonomy.
-        No API keys, it has to run on my laptop.
 
-Agent:  Downloaded the taxonomy: 5,595 categories with ids and full paths.
-        I'll use a small local model (70 MB, no GPU). Indexed in 46 seconds.
+Agent:  Mapping 3,200 product titles to Google's product taxonomy (5,595
+        categories) needs a matcher; I'll set one up with you. Quick choices:
 
-Agent:  Quick check on 24 titles with known answers:
-          right category ranked first   75%
-          right category in the top 10  100%
-        So search always finds it; picking the winner is the hard part.
-        I'll act as the judge for those, so no key is needed.
+        2. Embedding model      a) our default, free, on this computer  <- suggested
+        3. Reranker             a) no, faster  <- suggested    b) yes, our default ...
+        4. AI judge             a) no, fastest <- suggested    b) yes, our default ...
+        5. Check ~50 examples?  a) yes    b) skip  <- suggested for quick analytics
+        6. Unsure matches       a) keep, marked unsure <- suggested    b) discard
 
-Agent:  Done. Sure matches are filled in. Unsure ones are in
-        review_queue.csv with my suggestion, most frequent first.
-        Nothing was forced: a guess never lands in the match column.
+You:    all suggested, but yes to the judge
+
+Agent:  Done. 74% matched (61% by the judge, 13% by exact names), 26% unsure
+        with a best guess and a score. No accuracy figure yet: nothing was checked.
+
+        Your matcher:   taxomap.py match -c taxomap "55in oled tv"
+                        ->  404 :: Televisions (judge)
+        Want me to save it as a skill, "map-to-google-product-taxonomy"?
 ```
 
 What a row looks like:
@@ -56,9 +62,11 @@ What a row looks like:
 | Stainless steel French press 1L | matched | 1557 · … > Coffee Makers & Espresso Machines > French Presses | Most specific category the text supports |
 | 3-year extended warranty | no_match | | A service, not a product: the taxonomy has no category for warranties |
 
-The 75% and 100% are real measurements on 24 labeled titles (labeled by an AI
-agent, so indicative only). For comparison, a spelling-only matcher scored 46% and 75%
-on the same titles. The rows in the table are illustrative.
+The session and the rows are illustrative. Measured facts behind them: with the
+default local model, the right category was ranked first for 75% of 24 test titles
+and was in the top ten for all of them (labeled by an AI agent, so indicative only);
+the default local judge answered our four hand-made test cases correctly, including
+"none of these" for the warranty.
 
 ## When it is worth it
 
@@ -165,45 +173,66 @@ Ask your agent, in your own words:
 - "I match job titles to our internal role list with embeddings and the results are
   mediocre. Help me find out why and fix it."
 - "Set up an embedding + rerank + LLM judge pipeline for coding survey answers."
+- "These 20,000 distinct values in the `category` column need grouping into our
+  40 report categories. Quick, it is for a dashboard."
 
-The skill walks through ten steps, one decision at a time, each with a recommended
-default:
+The skill asks seven quick questions, all at once, each with a suggested answer
+(say "all suggested" and it goes):
 
-| # | Step | You decide |
+| # | Question | Options |
 |---|---|---|
-| 0 | Scope | What is mapped onto what, and how good it must be |
-| 1 | Taxonomy | A file, a URL, a database export or a public standard |
-| 2 | Representation | Which fields describe a concept |
-| 3 | Embedding model | A hosted API or a local model |
-| 4 | Vector store | A local file, or Qdrant / Postgres / Pinecone / Chroma |
-| 5 | Index and smoke test | Whether the first candidates look sane |
-| 6 | Gold set | 50 to 300 labeled examples, sampled for you |
-| 7 | Strategy | Similarity only, + reranker, + LLM judge: chosen from the numbers |
-| 8 | Calibration | The precision you want for automatic matches |
-| 9 | Run, review, learn | Review the queue; decisions are remembered |
-| 10 | Hand over | A summary with the measured numbers and how to re-run |
+| 1 | Which taxonomy (the reference list your texts should be matched to)? | A file, a link, a known standard by name, or "not sure": describe it and get suggestions |
+| 2 | Which embedding model? | Our default (free, local), a Hugging Face model, or an online service |
+| 3 | Add a reranker? | No, our default (local), a Hugging Face model, or an online service; then how many results it reorders |
+| 4 | Add an AI judge? | No, our default (local), a Hugging Face model, or any model by URL (online, Ollama, LM Studio); then how many results it chooses from |
+| 5 | Check about 50 examples to measure accuracy? | Yes, or skip |
+| 6 | What happens to unsure matches? | Keep them marked "unsure" with a score, or discard them |
+| 7 | How sure before accepting a match on its own? | 95%, 90% or 99% (only after checking examples) |
 
-In a hurry? Say so. You get ranked suggestions in minutes, clearly labeled as
-unvalidated, and can do the measuring later.
+Everything else (where the index lives, how many candidates search keeps) uses a
+default that the final summary lists, so you can change it.
+
+In a hurry? Skip the examples. You still get matches, but confidence is then
+estimated, not measured: besides exact names (and the judge, if on), a match is
+accepted only when keyword search, embedding search and the reranker all agree with a
+clear lead. On a hard test (500 job titles against 1,016 O*NET occupations) that rule
+accepted 10% of titles automatically, 88% of them correctly; the rest stay "unsure"
+with their best guess and score.
+
+**The result is a matcher you can use anywhere:**
+
+```bash
+taxomap.py match -c taxomap "55in oled tv" --json
+# {"status": "matched", "id": "404", "label": "Televisions", "score": 0.93, ...}
+```
+
+```python
+from taxomap_core.matcher import load
+load("taxomap").match("55in oled tv")
+```
+
+and, if you want it, a small skill (`taxomap.py export-skill`) so any agent in any later
+task knows it can call it.
 
 ## Try the engine without an agent
 
-The bundled example needs no API key and no model download:
+The bundled example needs no API key; the default local model (about 70 MB) downloads
+on first use:
 
 ```bash
 git clone https://github.com/ramialbatal/taxonomy-mapper && cd taxonomy-mapper
 T=skills/taxonomy-mapper/scripts/taxomap.py
 E=skills/taxonomy-mapper/assets/example
+alias tm="uv run --with fastembed $T"
 
-uv run $T init --dir demo
-uv run $T ingest -c demo --source $E/taxonomy.csv --id-col code --label-col name \
+tm init --dir demo
+tm ingest -c demo --source $E/taxonomy.csv --id-col code --label-col name \
     --synonyms-col alt_names --definition-col description --parent-col parent_code
-uv run $T index -c demo
-uv run $T query -c demo "team leadership skills"
-uv run $T eval  -c demo --gold $E/gold.csv
-uv run $T tune  -c demo --gold $E/gold.csv
-uv run $T map   -c demo --input $E/inputs.csv --column skill_text --run-dir demo/runs/first
-uv run $T audit --run-dir demo/runs/first        # random accepted rows for a person to check
+tm index -c demo
+tm match -c demo "python" "team leadership skills" "forklift driving"
+tm eval  -c demo --gold $E/gold.csv
+tm tune  -c demo --gold $E/gold.csv
+tm map   -c demo --input $E/inputs.csv --column skill_text --run-dir demo/runs/first
 ```
 
 `eval` prints, among other things:
@@ -211,8 +240,8 @@ uv run $T audit --run-dir demo/runs/first        # random accepted rows for a pe
 ```
 | stage      | accuracy@1 | recall@5 | recall@10 | mrr   |
 |------------|------------|----------|-----------|-------|
-| similarity | 78.6%      | 92.9%    | 100.0%    | 0.848 |
-| hybrid     | 85.7%      | 100.0%   | 100.0%    | 0.889 |
+| similarity | 92.9%      | 92.9%    | 92.9%     | 0.934 |
+| hybrid     | 92.9%      | 92.9%    | 100.0%    | 0.937 |
 
 - Only 16 gold examples: treat every number as a rough signal (±25 points).
 ```
@@ -220,19 +249,18 @@ uv run $T audit --run-dir demo/runs/first        # random accepted rows for a pe
 and `tune` does not flatter itself:
 
 ```
-- accept when score >= 0.4204: accepts 6 of the 11 scored examples (55%) at 100.0%
-  precision on these same examples (95% CI low 61.0%).
-- out-of-sample check (leave-one-out): ... 6 cases, 5 of them correctly: 83.3%
-  precision (95% CI low 43.6%). Quote this figure, not the in-sample one.
+- out-of-sample check (leave-one-out): thresholds chosen without an example accepted
+  it in 7 cases, 7 of them correctly: 100.0% precision (95% CI low 64.6%).
+  Quote this figure, not the in-sample one.
 ```
 
-That run uses the built-in offline baseline, which only compares spelling. Put a real
-embedding model in `demo/taxomap.yaml` to see the difference: on product titles
-against Google's 5,595-category product taxonomy, the baseline ranked the right
-category first for 46% of 24 test titles and a 70 MB local model
-(`BAAI/bge-small-en-v1.5` through `fastembed`) for 75%, with the right one in the top
-ten every time. A small sample, labeled by an AI agent rather than a merchandising
-expert, but the gap is not subtle.
+Then the matcher answers one text at a time:
+
+```
+python            ->  A.1 :: Python programming  (exact, score 1.0)
+people management ->  C.2 :: People management  (exact, score 1.0)
+forklift driving  ->  unsure (best guess: C.3 :: Agile methods)
+```
 
 ## What you get from a run
 
@@ -254,10 +282,11 @@ expert, but the gap is not subtle.
 | Embeddings | OpenAI, Azure OpenAI, Voyage, Cohere, Gemini, Mistral, Jina, any OpenAI-compatible endpoint (Ollama, LM Studio, TEI, vLLM, gateways), small local ONNX models through `fastembed` (no PyTorch), any local `sentence-transformers` model |
 | Vector stores | Local file (default), Qdrant, PostgreSQL + pgvector, Pinecone, Chroma |
 | Similarity | Cosine, dot product, Euclidean |
-| Rerankers | Cohere, Voyage, Jina, Text Embeddings Inference, local cross-encoders |
-| LLM judge | Claude, any OpenAI-compatible chat model, or your agent itself (no API key needed) |
+| Rerankers | A local default (ONNX, no PyTorch), any Hugging Face cross-encoder, Cohere, Voyage, Jina, Text Embeddings Inference |
+| AI judge | A local default (a small open model run in-process, no key, no server), any GGUF model from Hugging Face, any OpenAI-compatible endpoint (online, Ollama, LM Studio, vLLM), Claude |
 | Quality checks | Gold-set evaluation per stage, threshold calibration with an out-of-sample check, random audit of a run, scoring of an existing matcher for a before/after comparison |
-| Fully offline | Yes: local embedding model, local reranker, local store, agent or local LLM as judge |
+| Fully offline | Yes, and that is the default: local embedding model, local reranker, local judge, local store |
+| Using the result | `match` command (text in, entry out, JSON), a Python function, an exported skill, or a batch `map` over a file |
 
 Secrets never go through the chat or into config files: the config stores the *name*
 of an environment variable, and the engine reads the value at call time.
@@ -337,12 +366,18 @@ labeling, and every reviewed row adds to the set.
 **Is my data sent anywhere?** Only to the providers you configure. With local models
 and the local store nothing leaves your machine.
 
-**Do I need an API key?** No. `fastembed` runs a small embedding model locally, and
-with `judge.provider: agent` the agent you are already talking to reads the
-candidates and decides. Keys only buy stronger models and unattended scale.
+**Do I need an API key?** No. The defaults are local: a small embedding model and a
+reranker through `fastembed`, and a small open judge model run inside the tool. Keys
+only buy stronger or faster models.
 
 **Does it need a GPU?** No. Small local models run on CPU (the 5,595 categories of
-Google's product taxonomy embed in under a minute); hosted APIs need nothing locally.
+Google's product taxonomy embed in under a minute). The local judge is the slow part
+on a CPU, a few seconds per distinct text; a GPU or an online judge makes it fast.
+
+**Do I need a judge?** Usually not. Search plus a reranker settle most clear cases.
+A judge earns its time when many texts fit no entry ("none of these"), when entries
+look alike, when context decides ("PM": project or product manager?), when rules
+apply ("always the most specific code"), or when you want a reason for each match.
 
 **How do I know the automatic matches are right?** Three numbers, in increasing
 order of trust: precision on your gold set, the out-of-sample check `tune` prints,

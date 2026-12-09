@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.2.0
+
+The skill now builds a matcher you can use anywhere, after seven quick questions.
+
+- Seven questions instead of a ten-step interview: taxonomy (with a "not sure,
+  describe it" option), embedding model, reranker, AI judge (each: our local default,
+  a Hugging Face model, or an online service), checked examples, what to do with
+  unsure matches, and the confidence bar. Exact wording in `SKILL.md`; what each
+  answer sets in the new `references/questions.md`.
+- Local defaults with no API key: `fastembed` embedding model (now what `init` writes),
+  a `fastembed` reranker (`BAAI/bge-reranker-v2-m3-int8`), and a judge that runs a GGUF
+  model in-process through `llama-cpp-python` (`judge.provider: llama-cpp`, default
+  `Qwen3-4B-Instruct-2507`).
+- `match` command and `taxomap_core.matcher.load()`: one text in, one answer out
+  (`matched`, `unsure` with a best guess, or `no_match`).
+- `export-skill`: writes a small skill named after the taxonomy that calls the matcher.
+- Without checked examples, matches are no longer all sent to review: a match is
+  accepted when embedding search, keyword search and the reranker agree with a clear
+  embedding lead (flag `estimated`; `decision.without_examples`,
+  `decision.estimate_min_gap`). Measured on 500 O*NET job titles: 10% accepted, 88%
+  of them right.
+- `decision.unsure: keep | discard` for unsure rows.
+
 ## 0.1.0
 
 First release.

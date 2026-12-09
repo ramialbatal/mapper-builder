@@ -110,8 +110,8 @@ Blocks: `references/matching-strategies.md`.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Switch the reranker on |
-| `provider` | `null` | `cohere`, `voyage`, `jina`, `tei`, `cross-encoder` |
-| `model` | `null` | Model name (not needed for `tei`) |
+| `provider` | `null` | `fastembed` (the default local reranker), `cross-encoder` (any Hugging Face reranker), `cohere`, `voyage`, `jina`, `tei` |
+| `model` | `null` | Model name. Not needed for `tei`; for `fastembed` it defaults to `BAAI/bge-reranker-v2-m3-int8` |
 | `base_url` | `null` | Full rerank endpoint. Required for `tei`; optional override otherwise |
 | `api_key_env` | `null` | Defaults to `COHERE_API_KEY`, `VOYAGE_API_KEY`, `JINA_API_KEY` |
 | `top_n` | `25` | Retrieval candidates the reranker re-scores (at most `retrieval.top_k`) |
@@ -126,8 +126,12 @@ Blocks: `references/matching-strategies.md`.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `false` | Switch the judge on |
-| `provider` | `null` | `anthropic`, `openai-compatible`, `agent` |
-| `model` | `null` | Model name (not used by `agent`) |
+| `provider` | `null` | `llama-cpp` (the default local judge), `openai-compatible` (any URL: online services, Ollama, LM Studio, vLLM), `anthropic`, `agent` |
+| `model` | `null` | Model name. For `llama-cpp`, a Hugging Face repository with GGUF files; empty means the default (`unsloth/Qwen3-4B-Instruct-2507-GGUF`). Not used by `agent` |
+| `file` | `null` | `llama-cpp` only: which GGUF file of that repository to load, or a glob such as `*Q4_K_M.gguf`. Required when `model` is set |
+| `model_path` | `null` | `llama-cpp` only: a local `.gguf` file instead of a download |
+| `context_size` | `8192` | `llama-cpp` only: context window in tokens |
+| `threads` | `null` | `llama-cpp` only: CPU threads (default: all cores) |
 | `base_url` | `null` | Required for `openai-compatible` (the engine appends `/chat/completions`); optional for `anthropic` |
 | `api_key_env` | `null` | Variable holding the key. `anthropic` falls back to the SDK's own credential lookup |
 | `top_n` | `10` | Candidates shown to the judge |
@@ -137,7 +141,7 @@ Blocks: `references/matching-strategies.md`.
 | `votes` | `1` | Ask this many times with different candidate orders; disagreement sends the row to review |
 | `shuffle` | `true` | Show candidates in a seeded random order |
 | `effort` | `low` | `anthropic` only: reasoning effort, for models that support the setting; `null` to omit |
-| `max_tokens` | `4000` | `anthropic` only: output limit per call |
+| `max_tokens` | `4000` | `anthropic` and `llama-cpp`: output limit per call |
 | `structured_output` | `json_schema` | `openai-compatible` only: `json_schema`, `json_object`, or `none` for servers without structured output |
 | `refusal_fallback` | `auto` | `anthropic` only: let the API retry on a fallback model if the first declines. `auto`, `on`, `off` |
 | `concurrency` | `4` | Parallel calls |
@@ -151,6 +155,9 @@ Blocks: `references/matching-strategies.md`.
 | `accept_threshold` | `null` | Score at or above which a match is accepted automatically |
 | `reject_threshold` | `null` | Score below which the row becomes `no_match` |
 | `min_margin` | `null` | Required gap between the first and second candidate for auto-accept |
+| `without_examples` | `estimate` | Before `tune` has run: `estimate` accepts a match when embedding search, keyword search and the reranker (if on) all rank it first with a clear lead (flag `estimated`); `review` accepts nothing beyond aliases, exact matches and the judge |
+| `estimate_min_gap` | `null` | The lead over the runner-up that `estimate` needs. `null` uses the value measured for the default models; other models then get no estimate unless you set one |
+| `unsure` | `keep` | Rows nobody accepted: `keep` writes the best guess and score (marked unsure); `discard` writes no guess, so the row stays unmatched |
 
 Leave these `null` and let `taxomap.py tune` write `calibration.json`. Values set here
 override that file and are trusted as given, so set them only deliberately.

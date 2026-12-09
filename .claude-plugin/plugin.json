@@ -1,6 +1,6 @@
 {
   "name": "taxonomy-mapper",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Map free-text strings onto a standard taxonomy, ontology or code list with embeddings, an optional reranker and an optional LLM judge. Guided setup, evaluation on a gold set, calibrated thresholds and a review loop.",
   "author": {
     "name": "ramialbatal",

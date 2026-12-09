@@ -486,6 +486,41 @@ class Mapper:
         others = [c["score"] for c in candidates[1:] if c.get("score") is not None]
         return first, (first - max(others)) if others else None
 
+    # Smallest lead, in embedding similarity, of the agreed entry over the next-best entry at which
+    # a match may be accepted before any examples were checked. Measured for the default model on
+    # 500 O*NET alternate job titles (see references/evaluation.md, "Without checked examples").
+    # Similarity scales differ between models, so another model gets no estimate unless
+    # decision.estimate_min_gap is set.
+    ESTIMATE_GAPS = {
+        ("fastembed", "BAAI/bge-small-en-v1.5"): 0.08,
+    }
+
+    def estimate_gap(self) -> float | None:
+        configured = self.config["decision"].get("estimate_min_gap")
+        if configured is not None:
+            return float(configured)
+        embedding = self.config["embedding"]
+        return self.ESTIMATE_GAPS.get((embedding["provider"], embedding["model"]))
+
+    def _methods_agree(self, top: dict[str, Any], candidates: list[dict[str, Any]]) -> str:
+        """Estimated acceptance before calibration.
+
+        Embedding search and keyword search fail in different ways (meaning vs. exact words), so
+        when both, and the reranker if enabled, put the same entry first, and its similarity leads
+        the next entry clearly, it is usually right. Returns why, or "" to leave the row unsure.
+        """
+        if self.config["decision"]["without_examples"] != "estimate" or not self.stages["hybrid"]:
+            return ""
+        gap = self.estimate_gap()
+        if gap is None or top.get("dense_rank") != 1 or top.get("lexical_rank") != 1 or top.get("dense") is None:
+            return ""
+        others = [c["dense"] for c in candidates if c["id"] != top["id"] and c.get("dense") is not None]
+        if others and top["dense"] - max(others) < gap:
+            return ""
+        methods = "embedding search, keyword search and the reranker" if self.stages["rerank"] \
+            else "embedding search and keyword search"
+        return f"{methods} all ranked it first, clearly ahead of the next entry"
+
     def _band(self, candidates: list[dict[str, Any]]) -> str:
         """accept | review | reject according to the calibrated thresholds."""
         if not self.calibrated:
@@ -517,7 +552,7 @@ class Mapper:
                 "candidates": [self.concept_view(c["id"]) for c in shortlist],
             })
         if cfg["provider"] != "agent":
-            log(f"Asking the judge ({cfg['model']}) about {len(tasks)} strings ...")
+            log(f"Asking the judge ({cfg.get('model') or cfg.get('model_path') or 'default local model'}) about {len(tasks)} strings ...")
             assert self.judge is not None
             return dict(zip(indices, self.judge.decide_many(tasks)))
         return self._agent_judge(indices, tasks, run_dir)
@@ -656,8 +691,16 @@ class Mapper:
         band = self._band(candidates)
         if not self.calibrated:
             result["flags"].append("uncalibrated")
-            self._finish(result, "review", top["id"], stage, score,
-                         why + " Not auto-accepted because no thresholds have been calibrated yet.")
+            agreed = self._methods_agree(top, candidates)
+            if agreed:
+                result["flags"].append("estimated")
+                self._finish(result, "matched", top["id"], stage, score,
+                             why + f" Accepted without checked examples because {agreed}; "
+                             "this confidence is estimated, not measured.")
+            else:
+                self._finish(result, "review", top["id"], stage, score,
+                             why + " Not accepted automatically: no thresholds have been calibrated, and the "
+                             "search methods do not agree on one candidate.")
         elif band == "accept":
             self._finish(result, "matched", top["id"], stage, score, why)
         elif band == "reject":

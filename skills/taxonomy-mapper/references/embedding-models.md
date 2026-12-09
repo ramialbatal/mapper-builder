@@ -185,7 +185,8 @@ reached by putting a gateway such as LiteLLM in front of it.
 
 ## Small local models without PyTorch (fastembed)
 
-The answer to "no API key and no heavy install". Nothing leaves the machine. Needs
+The default (question 2a, written by `init`), and the answer to "no API key and no
+heavy install". Nothing leaves the machine. Needs
 `pip install fastembed` (ONNX Runtime, well under 100 MB, no PyTorch, no GPU; Python
 3.10 or newer). With uv: `uv run --with fastembed taxomap.py ...`. The first run
 downloads the model file from the Hugging Face hub; after that it works offline.

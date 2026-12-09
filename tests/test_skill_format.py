@@ -66,7 +66,7 @@ def test_documented_commands_exist():
     choices = next(a for a in parser._actions if getattr(a, "choices", None)).choices
     used = set()
     for doc in DOCS:
-        used |= set(re.findall(r"(?:\"\$TAXOMAP\"|taxomap\.py) ([a-z]+)\b", doc.read_text(encoding="utf-8")))
+        used |= set(re.findall(r"(?:\"\$TAXOMAP\"|taxomap\.py) ([a-z]+(?:-[a-z]+)*)\b", doc.read_text(encoding="utf-8")))
     assert used, "the docs should show commands"
     assert used <= set(choices), f"docs mention commands that do not exist: {used - set(choices)}"
 
@@ -79,7 +79,7 @@ def test_documented_flags_exist():
     problems = []
     for doc in DOCS:
         text = doc.read_text(encoding="utf-8").replace("\\\n", " ")
-        for command, rest in re.findall(r"(?:\"\$TAXOMAP\"|taxomap\.py) ([a-z]+)([^\n`]*)", text):
+        for command, rest in re.findall(r"(?:\"\$TAXOMAP\"|taxomap\.py) ([a-z]+(?:-[a-z]+)*)([^\n`]*)", text):
             if command not in subparsers:
                 continue
             known = {opt for action in subparsers[command]._actions for opt in action.option_strings}

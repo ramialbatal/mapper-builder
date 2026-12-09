@@ -126,6 +126,11 @@ def test_cli_full_flow(tmp_path, capsys):
     assert run("init", "--dir", str(project)) == 0
     assert run("init", "--dir", str(project)) == 2  # refuses to overwrite
     assert (project / ".gitignore").read_text().count(".env") == 1
+    config_file = project / "taxomap.yaml"
+    assert "provider: fastembed" in config_file.read_text()  # the default embedding model
+    # These tests run without model downloads: use the offline baseline instead.
+    config_file.write_text(config_file.read_text().replace(
+        "provider: fastembed\n  model: BAAI/bge-small-en-v1.5", "provider: hashing"), encoding="utf-8")
     capsys.readouterr()
     assert run("inspect", str(EXAMPLE / "taxonomy.csv"), "--json") == 0
     assert json.loads(capsys.readouterr().out)["guesses"]["id"] == "code"
@@ -193,6 +198,9 @@ def test_cli_errors_are_clean(tmp_path, capsys):
     assert "Config file not found" in capsys.readouterr().err
     project = tmp_path / "p"
     run("init", "--dir", str(project))
+    config_file = project / "taxomap.yaml"
+    config_file.write_text(config_file.read_text().replace(
+        "provider: fastembed\n  model: BAAI/bge-small-en-v1.5", "provider: hashing"), encoding="utf-8")
     assert run("index", "-c", str(project)) == 2
     assert "Taxonomy file not found" in capsys.readouterr().err
     bad_gold = tmp_path / "gold.csv"

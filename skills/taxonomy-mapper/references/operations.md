@@ -206,8 +206,28 @@ controls works as `uri_prefix`. If concept ids are already full URLs starting wi
 
 ## Using the engine from Python
 
-The scripts folder is importable. This is the supported way to call the mapper from
-a pipeline or service without shelling out:
+The finished matcher is one import away. It returns one plain answer per text:
+
+```python
+import sys
+sys.path.insert(0, "/absolute/path/to/taxonomy-mapper/scripts")
+from taxomap_core.matcher import load
+
+with load("path/to/project") as matcher:          # loads taxonomy, index and models once
+    matcher.match("55in oled tv")
+    # {"text": "55in oled tv", "status": "matched", "id": "404", "label": "Televisions",
+    #  "path": "...", "score": 0.93, "estimated": False, "answered_by": "rerank", "reason": "..."}
+    matcher.match_many(["text one", "text two"], contexts=[None, "surrounding sentence"])
+```
+
+`status` is `matched`, `unsure` (with `best_guess`, or `None` when the project
+discards unsure guesses) or `no_match`. `estimated` is true when the match was
+accepted without checked examples. The same answers come from the CLI:
+`taxomap.py match -c <project> "text" --json`, and `--stdin` reads one text per line.
+`taxomap.py export-skill -c <project> --dir <skills folder>` writes a small skill
+around it so any agent can call the matcher later.
+
+For full detail (every candidate and score), use the engine directly:
 
 ```python
 import sys

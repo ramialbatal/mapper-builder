@@ -77,7 +77,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "rerank": {
         "enabled": False,
-        "provider": None,  # cohere | voyage | jina | tei | cross-encoder
+        "provider": None,  # fastembed | cohere | voyage | jina | tei | cross-encoder
         "model": None,
         "base_url": None,
         "api_key_env": None,
@@ -90,8 +90,14 @@ DEFAULTS: dict[str, Any] = {
     },
     "judge": {
         "enabled": False,
-        "provider": None,  # anthropic | openai-compatible | agent
+        "provider": None,  # llama-cpp | anthropic | openai-compatible | agent
         "model": None,
+        # llama-cpp only: which GGUF file of the Hugging Face repository in `model` to load
+        # (a glob such as "*Q4_K_M.gguf"), or a local .gguf path in `model_path`.
+        "file": None,
+        "model_path": None,
+        "context_size": 8192,
+        "threads": None,
         "base_url": None,
         "api_key_env": None,
         "top_n": 10,
@@ -116,6 +122,15 @@ DEFAULTS: dict[str, Any] = {
         "accept_threshold": None,
         "reject_threshold": None,
         "min_margin": None,
+        # Before thresholds are calibrated on checked examples: estimate accepts a match when
+        # the search methods agree on it (marked "estimated"); review accepts none.
+        "without_examples": "estimate",
+        # Lead over the runner-up needed for an estimated match; null = the value measured for
+        # the default models (other models then get no estimate).
+        "estimate_min_gap": None,
+        # What to do with unsure rows: keep (best guess and score in the suggested_* fields)
+        # or discard (no guess is written; the row stays unmatched).
+        "unsure": "keep",
     },
     "output": {
         "alternatives": 3,
@@ -134,8 +149,8 @@ DEFAULTS: dict[str, Any] = {
 
 _EMBEDDING_PROVIDERS = {"openai-compatible", "sentence-transformers", "fastembed", "cohere", "gemini", "hashing"}
 _STORE_BACKENDS = {"local", "qdrant", "pgvector", "pinecone", "chroma"}
-_RERANK_PROVIDERS = {"cohere", "voyage", "jina", "tei", "cross-encoder"}
-_JUDGE_PROVIDERS = {"anthropic", "openai-compatible", "agent"}
+_RERANK_PROVIDERS = {"fastembed", "cohere", "voyage", "jina", "tei", "cross-encoder"}
+_JUDGE_PROVIDERS = {"llama-cpp", "anthropic", "openai-compatible", "agent"}
 _METRICS = {"cosine", "dot", "euclidean"}
 
 
@@ -270,7 +285,7 @@ def validate(config: Config) -> None:
 
     if data["rerank"]["enabled"]:
         check("rerank", "provider", _RERANK_PROVIDERS)
-        if not data["rerank"]["model"] and data["rerank"]["provider"] != "tei":
+        if not data["rerank"]["model"] and data["rerank"]["provider"] not in {"tei", "fastembed"}:
             problems.append("rerank.model is required when rerank.enabled is true")
     if data["judge"]["enabled"]:
         check("judge", "provider", _JUDGE_PROVIDERS)
@@ -279,6 +294,10 @@ def validate(config: Config) -> None:
                 problems.append("judge.model is required when judge.enabled is true")
         if data["judge"]["provider"] == "openai-compatible" and not data["judge"]["base_url"]:
             problems.append("judge.base_url is required for provider 'openai-compatible'")
+        if data["judge"]["provider"] == "llama-cpp" and data["judge"]["model"] and not (
+                data["judge"]["file"] or data["judge"]["model_path"]):
+            problems.append("judge.file is required with a llama-cpp judge.model (the GGUF file to load, "
+                            "e.g. '*Q4_K_M.gguf')")
         if data["judge"]["when"] not in {"always", "ambiguous"}:
             problems.append("judge.when must be 'always' or 'ambiguous'")
         bad = set(data["judge"]["auto_accept"]) - {"high", "medium", "low"}
@@ -293,6 +312,10 @@ def validate(config: Config) -> None:
     for key in ("top_k",):
         if not isinstance(data["retrieval"][key], int) or data["retrieval"][key] < 1:
             problems.append(f"retrieval.{key} must be a positive integer")
+    if data["decision"]["without_examples"] not in {"estimate", "review"}:
+        problems.append("decision.without_examples must be 'estimate' or 'review'")
+    if data["decision"]["unsure"] not in {"keep", "discard"}:
+        problems.append("decision.unsure must be 'keep' or 'discard'")
     if data["rerank"]["enabled"] and data["rerank"]["top_n"] > data["retrieval"]["top_k"]:
         problems.append("rerank.top_n cannot exceed retrieval.top_k")
 

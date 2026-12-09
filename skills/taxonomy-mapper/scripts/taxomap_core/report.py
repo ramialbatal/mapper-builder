@@ -25,18 +25,24 @@ def _round(value: Any, digits: int = 4) -> Any:
     return round(float(value), digits) if isinstance(value, (int, float)) and value is not None else value
 
 
+def discards_unsure(mapper: Mapper) -> bool:
+    """decision.unsure: discard means no best guess is written for unsure rows."""
+    return mapper.config["decision"].get("unsure") == "discard"
+
+
 def flat_result(result: dict[str, Any], mapper: Mapper, alternatives: int) -> dict[str, Any]:
     # match_* is the answer and is filled only when the pipeline accepted it. A best guess that
     # still needs a person goes to suggested_*, so that nobody who reads the match column without
     # filtering on `decision` picks up an unconfirmed mapping.
     accepted = result["decision"] == "matched"
+    keep_guess = not accepted and not discards_unsure(mapper)
     row: dict[str, Any] = {
         "match_id": (result["concept_id"] or "") if accepted else "",
         "match_label": (result["label"] or "") if accepted else "",
         "match_path": (result["path"] or "") if accepted else "",
         "decision": result["decision"],
-        "suggested_id": "" if accepted else (result["concept_id"] or ""),
-        "suggested_label": "" if accepted else (result["label"] or ""),
+        "suggested_id": (result["concept_id"] or "") if keep_guess else "",
+        "suggested_label": (result["label"] or "") if keep_guess else "",
         "stage": result["stage"],
         "score": _round(result["score"]),
         "margin": _round(result["margin"]),
@@ -77,7 +83,7 @@ def detailed_result(result: dict[str, Any], mapper: Mapper) -> dict[str, Any]:
         "match": {"id": result["concept_id"], "label": result["label"], "path": result["path"]}
         if result["concept_id"] and result["decision"] == "matched" else None,
         "suggestion": {"id": result["concept_id"], "label": result["label"], "path": result["path"]}
-        if result["concept_id"] and result["decision"] != "matched" else None,
+        if result["concept_id"] and result["decision"] != "matched" and not discards_unsure(mapper) else None,
         "stage": result["stage"], "score": _round(result["score"]), "margin": _round(result["margin"]),
         "confidence": result["confidence"], "relation": result["relation"], "rationale": result["rationale"],
         "matched_via": result["matched_via"], "flags": result["flags"], "candidates": candidates,
@@ -232,9 +238,10 @@ def run_report(summary: dict[str, Any]) -> str:
         ]
     if not summary["calibrated"] and not summary["stages"].get("judge"):
         lines += [
-            "> Thresholds are not calibrated, so only alias and exact matches are auto-accepted and every "
-            "other row is marked `review`. Label a gold set (`taxomap.py sample`), then run "
-            "`taxomap.py eval` and `taxomap.py tune`.",
+            "> No checked examples yet, so confidence is estimated, not measured: besides alias and exact "
+            "matches, a row is accepted only when the search methods agree on it (flag `estimated`), and the "
+            "rest are marked `review` (unsure). Check about 50 examples (`taxomap.py sample`), then run "
+            "`taxomap.py eval` and `taxomap.py tune` to measure accuracy and set the bar.",
             "",
         ]
     lines += [

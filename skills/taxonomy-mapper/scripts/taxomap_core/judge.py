@@ -5,6 +5,7 @@ key (C1..Cn) or NONE through a JSON schema, and the key is mapped back to a
 concept id in code, so it cannot invent a concept that is not in the taxonomy.
 
 Providers:
+  llama-cpp          a local GGUF model run inside this process (no key, no server)
   anthropic          Claude through the official `anthropic` SDK
   openai-compatible  any /chat/completions server (OpenAI, Gemini, Mistral, Ollama, vLLM, ...)
   agent              no API call: tasks are written to a file for the host
@@ -402,8 +403,69 @@ class OpenAICompatibleJudge(Judge):
         return content
 
 
+class LlamaCppJudge(Judge):
+    """A local model run in this process through llama-cpp-python. No key, no server.
+
+    The model is a GGUF file, downloaded from Hugging Face on first use (`model` is the
+    repository, `file` the file or a glob such as "*Q4_K_M.gguf"), or read from
+    `model_path`. The answer is constrained to the JSON schema by a grammar, so it is
+    always valid JSON. One model instance is not thread-safe: calls run one at a time.
+    """
+
+    DEFAULT_MODEL = "unsloth/Qwen3-4B-Instruct-2507-GGUF"
+    DEFAULT_FILE = "*Q4_K_M.gguf"
+    SHORT = "\n\nKeep the rationale to one short sentence."
+
+    def __init__(self, cfg: dict[str, Any], taxonomy_name: str | None, cache: Cache | None):
+        cfg = dict(cfg)
+        if not cfg.get("model_path") and not cfg.get("model"):
+            cfg["model"], cfg["file"] = self.DEFAULT_MODEL, cfg.get("file") or self.DEFAULT_FILE
+        super().__init__(cfg, taxonomy_name, cache)
+        self.system = self.system + self.SHORT
+        self._namespace = "judge:" + stable_hash("llama-cpp", cfg.get("model"), cfg.get("file"),
+                                                 cfg.get("model_path"), self.system)
+        llama_cpp = require("llama_cpp", "llama-cpp-python", "the default local judge")
+        kwargs: dict[str, Any] = {"n_ctx": int(cfg.get("context_size") or 8192), "verbose": False,
+                                  "n_threads": int(cfg.get("threads") or os.cpu_count() or 4)}
+        if cfg.get("model_path"):
+            log(f"Loading local judge model {cfg['model_path']} ...")
+            self._llm = llama_cpp.Llama(model_path=str(cfg["model_path"]), **kwargs)
+        else:
+            log(f"Loading local judge model {cfg['model']} ({cfg.get('file')}); "
+                "the first run downloads it (a few GB) ...")
+            try:
+                self._llm = llama_cpp.Llama.from_pretrained(repo_id=cfg["model"], filename=cfg.get("file"), **kwargs)
+            except ImportError as exc:
+                raise TaxomapError("Downloading a judge model needs the huggingface-hub package: "
+                                   "uv pip install huggingface-hub") from exc
+        self._one_at_a_time = threading.Lock()
+
+    def fingerprint(self) -> dict[str, Any]:
+        return {"provider": "llama-cpp", "model": self.cfg.get("model") or self.cfg.get("model_path"),
+                "file": self.cfg.get("file"), "prompt": stable_hash(self.system, length=10)}
+
+    def _ask(self, system: str, user: str, schema: dict[str, Any]) -> str:
+        with self._one_at_a_time:
+            response = self._llm.create_chat_completion(
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                response_format={"type": "json_object", "schema": schema},
+                temperature=0, max_tokens=int(self.cfg.get("max_tokens") or 4000),
+            )
+        usage = response.get("usage") or {}
+        self._add_usage(input_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0))
+        choice = response["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise ValueError("answer was cut off at max_tokens; raise judge.max_tokens")
+        content = choice["message"].get("content")
+        if not content:
+            raise ValueError("empty answer")
+        return content
+
+
 def make_judge(cfg: dict[str, Any], taxonomy_name: str | None, cache: Cache | None) -> Judge | None:
     provider = cfg.get("provider")
+    if provider == "llama-cpp":
+        return LlamaCppJudge(cfg, taxonomy_name, cache)
     if provider == "anthropic":
         return AnthropicJudge(cfg, taxonomy_name, cache)
     if provider == "openai-compatible":
