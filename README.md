@@ -17,21 +17,40 @@ Works with Claude Code, Claude.ai, Cursor, Codex, Gemini CLI, GitHub Copilot,
 OpenCode and any other agent that reads the open [Agent Skills](https://agentskills.io)
 format.
 
-An illustrative session:
+## Demo
+
+Product titles mapped to [Google's product taxonomy](https://www.google.com/basepages/producttype/taxonomy-with-ids.en-US.txt)
+(5,595 categories), with no API key. A condensed session:
 
 ```
-You:    Map the skills in resumes.csv to ESCO. Here is the ESCO file.
-Agent:  I looked at the file: 13,900 skills, with alternative labels and
-        descriptions. `conceptUri` looks like the id and `altLabels` like the
-        synonyms. Correct?
-        ...
-Agent:  Baseline on your 120 labeled examples: the right skill is ranked first
-        81% of the time and is in the top 10 for 96%. That gap is what a reranker
-        or a judge closes. Want me to try the reranker first? It costs about ...
-        ...
-Agent:  Done. 8,412 rows: 71% matched automatically at 96% measured precision,
-        24% in the review queue (sorted by frequency), 5% no match.
+You:    Map the titles in products.csv to the Google product taxonomy.
+        No API keys, it has to run on my laptop.
+
+Agent:  Downloaded the taxonomy: 5,595 categories with ids and full paths.
+        I'll use a small local model (70 MB, no GPU). Indexed in 46 seconds.
+
+Agent:  Quick check on 24 titles with known answers:
+          right category ranked first   75%
+          right category in the top 10  100%
+        So search always finds it; picking the winner is the hard part.
+        I'll act as the judge for those, so no key is needed.
+
+Agent:  Done. Sure matches are filled in. Unsure ones are in
+        review_queue.csv with my suggestion, most frequent first.
+        Nothing was forced: a guess never lands in the match column.
 ```
+
+What a row looks like:
+
+| text | decision | match | why |
+|---|---|---|---|
+| 55in 4K OLED smart TV | matched | 404 · Electronics > Video > Televisions | The text names a television; the category is an exact fit |
+| Stainless steel French press 1L | matched | 1557 · … > Coffee Makers & Espresso Machines > French Presses | Most specific category the text supports |
+| 3-year extended warranty | no_match | | A service, not a product: the taxonomy has no category for warranties |
+
+The 75% and 100% are real measurements on 24 labeled titles (labeled by an AI
+agent, so indicative only). For comparison, a spelling-only matcher scored 46% and 75%
+on the same titles. The rows in the table are illustrative.
 
 ## Why not just take the top cosine match?
 
