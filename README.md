@@ -5,6 +5,8 @@
 **An agent skill that maps messy text onto a standard taxonomy, and tells you how
 often it is right.**
 
+<sub>Also called: entity normalization, entity linking, code mapping, ontology matching, record standardization.</sub>
+
 [![CI](https://github.com/ramialbatal/taxonomy-mapper/actions/workflows/ci.yml/badge.svg)](https://github.com/ramialbatal/taxonomy-mapper/actions/workflows/ci.yml)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-4b6bfb)](https://agentskills.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
