@@ -318,7 +318,7 @@ One JSON object per text (a single object for one text):
 
 ```json
 {{"text": "...", "status": "matched", "id": "...", "label": "...", "path": "...",
- "score": 0.91, "confidence": null, "estimated": false, "answered_by": "search",
+ "score": 0.91, "confidence": null, "estimated": false, "answered_by": "hybrid",
  "reason": "...", "best_guess": null}}
 ```
 
@@ -350,52 +350,12 @@ To change a setting, edit `mapper/taxomap.yaml` (re-run `index` after changing t
 embedding model). Accuracy: {accuracy}
 """
 
-# Files of a project that are not part of a shareable mapper: run outputs, raw
-# downloads, caches of queried texts, drafts and secrets.
-EXPORT_SKIP = ("runs", "sources", "cache", ".env", ".env.*", "gold_draft.csv", "__pycache__", "*.pyc")
-
-
-def _export_mapper(config, project: Path, dest: Path) -> None:
-    """Copy the project into dest, pulling in files it references from elsewhere."""
-    import yaml
-
-    skip = shutil.ignore_patterns(*EXPORT_SKIP)
-
-    def ignore(folder, names):  # also skip the export itself when it is written inside the project
-        return set(skip(folder, names)) | {n for n in names if (Path(folder) / n).resolve() == dest.parent.resolve()
-                                           or (Path(folder) / n).resolve() == dest.resolve()}
-
-    shutil.copytree(project, dest, ignore=ignore)
-    raw = yaml.safe_load((project / "taxomap.yaml").read_text(encoding="utf-8")) or {}
-    changed = False
-    for section, key in (("taxonomy", "path"), ("store", "path"), ("retrieval", "aliases")):
-        value = (raw.get(section) or {}).get(key)
-        if not value:
-            continue
-        source = config.path(value).resolve()
-        try:
-            source.relative_to(project)
-            continue  # already inside, already copied
-        except ValueError:
-            pass
-        if not source.exists():
-            continue
-        target = dest / source.name
-        if source.is_dir():
-            shutil.copytree(source, target, dirs_exist_ok=True)
-        else:
-            shutil.copy2(source, target)
-        raw[section][key] = source.name
-        changed = True
-    if changed:
-        (dest / "taxomap.yaml").write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
-                                           encoding="utf-8")
-
 
 def cmd_export_skill(args: argparse.Namespace) -> None:
     import re
 
-    from taxomap_core.matcher import required_packages
+    from taxomap_core.export import export_skill
+    from taxomap_core.matcher import required_env, required_packages
 
     config = _config(args)
     project = config.root.resolve()
@@ -404,18 +364,6 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
     name = args.name or "map-to-" + (re.sub(r"[^a-z0-9]+", "-", taxonomy.lower()).strip("-")[:40] or "taxonomy")
     if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) or len(name) > 64:
         raise TaxomapError("--name must be lowercase letters, digits and single hyphens (at most 64 characters).")
-    target = Path(args.dir).expanduser().resolve() / name
-    if target.exists() and not args.force:
-        raise TaxomapError(f"{target} already exists; pass --force to replace it.")
-    if target.exists():
-        shutil.rmtree(target)
-    scripts = target / "scripts"
-    scripts.mkdir(parents=True)
-    here = Path(__file__).resolve().parent
-    shutil.copy2(here / "taxomap.py", scripts / "taxomap.py")
-    shutil.copytree(here / "taxomap_core", scripts / "taxomap_core",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    _export_mapper(config, project, target / "mapper")
     packages = required_packages(config)
     run = "uv run " + "".join(f"--with {p} " for p in packages) + "scripts/taxomap.py"
     stages = [f"- Embedding model: {config['embedding']['provider']} {config['embedding']['model'] or ''}".rstrip()]
@@ -427,13 +375,12 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
     if packages:
         stages.append("- Needs: " + ", ".join(packages) + " (the `uv run --with` line above installs them; "
                       "without uv: `pip install " + " ".join(packages) + " numpy pyyaml` and use `python`)")
-    keys = [config[s].get("api_key_env") for s in ("embedding", "rerank", "judge")
-            if (s == "embedding" or config[s]["enabled"]) and config[s].get("api_key_env")]
-    if keys:
-        stages.append("- API keys (not included; set them in the environment or in `mapper/.env`): "
-                      + ", ".join(f"`{k}`" for k in keys))
+    env = required_env(config)
+    if env:
+        stages.append("- Environment variables (not included; set them in the environment or in `mapper/.env`): "
+                      + ", ".join(f"`{k}`" for k in env))
     accuracy = ("measured on checked examples; see `mapper/calibration.json`."
-                if (target / "mapper" / "calibration.json").is_file()
+                if config.path("calibration.json").is_file()
                 else "not measured yet (no checked examples); matches without a judge are estimated.")
     description = args.description or (
         f"Maps texts to {taxonomy}: one text in, the matching {taxonomy} entry out (or unsure / no match), "
@@ -441,14 +388,19 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
         f"matched, normalized, standardized, classified or coded to {taxonomy}, even if the user does not "
         f"name this skill."
     )
-    (target / "SKILL.md").write_text(SKILL_TEMPLATE.format(
+    skill_md = SKILL_TEMPLATE.format(
         name=name, description=description.replace("\n", " "), title=name.replace("-", " ").capitalize(),
-        taxonomy=taxonomy, concepts=concepts, run=run,
-        settings="\n".join(stages), accuracy=accuracy,
-    ), encoding="utf-8")
-    emit(args, {"skill": str(target), "name": name, "project": str(project), "packages": packages},
+        taxonomy=taxonomy, concepts=concepts, run=run, settings="\n".join(stages), accuracy=accuracy,
+    )
+    target, notes = export_skill(
+        config, args.dir, name, args.force, Path(__file__).resolve().parent,
+        lambda folder: (folder / "SKILL.md").write_text(skill_md, encoding="utf-8"),
+    )
+    extra = "".join(f"\nNote: {n}." for n in notes)
+    emit(args, {"skill": str(target), "name": name, "project": str(project), "packages": packages,
+                "environment": env, "notes": notes},
          f"Wrote the mapper skill '{name}' to {target}\n"
-         f"It is self-contained (SKILL.md, scripts/, mapper/): move, copy or share the folder as is.")
+         f"It is self-contained (SKILL.md, scripts/, mapper/): move, copy or share the folder as is.{extra}")
 
 
 def cmd_map(args: argparse.Namespace) -> None:

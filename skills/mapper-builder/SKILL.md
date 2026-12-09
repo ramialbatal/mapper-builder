@@ -4,7 +4,7 @@ description: Builds a mapper, a small reusable skill that takes any text and ret
 license: MIT
 compatibility: Requires Python 3.9+ and a shell (the default local models need 3.10+). Core dependencies are numpy and pyyaml (resolved automatically with uv, or pip install). Network access is needed only for the one-time download of local models, for online models, vector databases or taxonomy URLs.
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # Mapper Builder
@@ -292,7 +292,11 @@ Use the folder where the user's agent loads skills: `~/.claude/skills` for Claud
 the user names (Claude Desktop and claude.ai take the folder zipped, uploaded in
 Settings). It is named after the taxonomy (`map-to-esco-skills`; `--name` to change
 it). The folder is self-contained, so it can be moved, copied to another machine or
-shared; API keys are never copied into it.
+shared. Only what matching needs is copied (settings, taxonomy, index, remembered
+answers, calibration, a local judge model file); checked examples, input files, run
+outputs and API keys never are. The export refuses a judge set to `agent` (a saved
+mapper has no chat to ask) and an embedding or reranker model loaded from a local
+folder (use its Hugging Face id instead); say why and offer the fix.
 
 Show the user one call, from inside the exported folder:
 

@@ -81,12 +81,10 @@ class Matcher:
             "estimated": "estimated" in result["flags"],
             "answered_by": result["stage"],
             "reason": result["rationale"],
+            "best_guess": None,  # always present; filled only for unsure answers when guesses are kept
         }
-        if status == "unsure":
-            guess = None
-            if result["concept_id"] and not self._discard:
-                guess = {"id": result["concept_id"], "label": result["label"], "path": result["path"]}
-            answer["best_guess"] = guess
+        if status == "unsure" and result["concept_id"] and not self._discard:
+            answer["best_guess"] = {"id": result["concept_id"], "label": result["label"], "path": result["path"]}
         return answer
 
     def close(self) -> None:
@@ -131,3 +129,43 @@ def required_packages(config: dict[str, Any]) -> list[str]:
     if backend in extra:
         add(extra[backend])
     return packages
+
+
+# Default credential variables, as each provider reads them when api_key_env is not set.
+_DEFAULT_KEYS = {
+    ("embedding", "cohere"): "COHERE_API_KEY",
+    ("embedding", "gemini"): "GEMINI_API_KEY",
+    ("rerank", "cohere"): "COHERE_API_KEY",
+    ("rerank", "voyage"): "VOYAGE_API_KEY",
+    ("rerank", "jina"): "JINA_API_KEY",
+    ("judge", "anthropic"): "ANTHROPIC_API_KEY",
+    ("store", "pinecone"): "PINECONE_API_KEY",
+}
+# Providers that never read a key, whatever api_key_env says.
+_KEYLESS = {
+    ("embedding", "fastembed"), ("embedding", "sentence-transformers"), ("embedding", "hashing"),
+    ("rerank", "fastembed"), ("rerank", "cross-encoder"), ("judge", "llama-cpp"), ("judge", "agent"),
+    ("store", "local"), ("store", "chroma"),
+}
+
+
+def required_env(config: dict[str, Any]) -> list[str]:
+    """Environment variables (keys and URLs) this project reads at match time."""
+    names: list[str] = []
+
+    def add(name: str | None) -> None:
+        if name and name not in names:
+            names.append(name)
+
+    sections = [("embedding", config["embedding"]["provider"])]
+    for section in ("rerank", "judge"):
+        if config[section]["enabled"]:
+            sections.append((section, config[section]["provider"]))
+    sections.append(("store", config["store"]["backend"]))
+    for section, provider in sections:
+        if (section, provider) in _KEYLESS:
+            continue
+        add(config[section].get("api_key_env") or _DEFAULT_KEYS.get((section, provider)))
+        if section == "store":
+            add(config["store"].get("url_env"))
+    return names

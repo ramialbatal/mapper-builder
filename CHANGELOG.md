@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.1
+
+Fixes from a code review of the mapper export.
+
+- Export copies only what matching needs (an allowlist), never checked examples,
+  input files, `.git`, run outputs or `.env` files.
+- A new export is built in a temporary folder and swapped in when complete; exporting
+  onto the folder that holds the running project or engine is refused.
+- Works with any config file name; the mapper always gets `mapper/taxomap.yaml`.
+- Each copied file has a fixed name (`taxonomy.*`, `index`, `aliases.*`,
+  `models/`), so nothing collides or merges with stale copies.
+- A local judge model (`judge.model_path`) is copied, and now resolves from the
+  project folder; an absolute cache path is reset to the mapper's own.
+- Refused with a clear message: a judge set to `agent`, and embedding or reranker
+  models loaded from a local folder.
+- The mapper's SKILL.md lists every environment variable it reads, including
+  provider defaults (`COHERE_API_KEY`, `GEMINI_API_KEY`...) and store credentials.
+- Path edits keep the comments in `taxomap.yaml`.
+- `best_guess` is in every answer (`null` unless unsure).
+
 ## 0.3.0
 
 Renamed to **mapper-builder**: the skill builds mappers, and each mapper is a skill.

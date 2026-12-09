@@ -29,7 +29,7 @@ def test_python_matcher_answers_one_text(indexed):
     with load(indexed) as matcher:
         exact = matcher.match("Python")
         assert (exact["status"], exact["id"], exact["answered_by"]) == ("matched", "A.1", "exact")
-        assert exact["estimated"] is False and "best_guess" not in exact
+        assert exact["estimated"] is False and exact["best_guess"] is None  # always present (#8)
         unsure = matcher.match("team leadership skills")
         assert unsure["status"] == "unsure" and unsure["id"] is None
         assert unsure["best_guess"]["id"] == "C.2"

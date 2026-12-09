@@ -242,6 +242,10 @@ def load_config(path: str | Path | None = None) -> Config:
         raise TaxomapError(f"{source} must contain a YAML mapping at the top level.")
     data = _merge(DEFAULTS, raw)
     root = source.resolve().parent
+    # A local GGUF file is read relative to the project, like every other path in the config.
+    model_path = data["judge"].get("model_path")
+    if model_path and not Path(model_path).expanduser().is_absolute():
+        data["judge"]["model_path"] = str(root / model_path)
     load_dotenv(root / ".env")
     config = Config(data, root, source)
     validate(config)

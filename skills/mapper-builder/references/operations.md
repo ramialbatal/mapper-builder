@@ -220,8 +220,9 @@ with load("path/to/project") as matcher:          # loads taxonomy, index and mo
     matcher.match_many(["text one", "text two"], contexts=[None, "surrounding sentence"])
 ```
 
-`status` is `matched`, `unsure` (with `best_guess`, or `None` when the project
-discards unsure guesses) or `no_match`. `estimated` is true when the match was
+Every answer has the same keys. `status` is `matched`, `unsure` or `no_match`;
+`best_guess` is filled only for unsure answers (and stays `None` when the project
+discards unsure guesses). `estimated` is true when the match was
 accepted without checked examples. The same answers come from the CLI:
 `taxomap.py match -c <project> "text" --json`, and `--stdin` reads one text per line.
 `taxomap.py export-skill -c <project> --dir <skills folder>` writes the mapper as its
