@@ -210,7 +210,7 @@ The finished matcher is one import away. It returns one plain answer per text:
 
 ```python
 import sys
-sys.path.insert(0, "/absolute/path/to/taxonomy-mapper/scripts")
+sys.path.insert(0, "/absolute/path/to/mapper-builder/scripts")
 from taxomap_core.matcher import load
 
 with load("path/to/project") as matcher:          # loads taxonomy, index and models once
@@ -224,14 +224,15 @@ with load("path/to/project") as matcher:          # loads taxonomy, index and mo
 discards unsure guesses) or `no_match`. `estimated` is true when the match was
 accepted without checked examples. The same answers come from the CLI:
 `taxomap.py match -c <project> "text" --json`, and `--stdin` reads one text per line.
-`taxomap.py export-skill -c <project> --dir <skills folder>` writes a small skill
-around it so any agent can call the matcher later.
+`taxomap.py export-skill -c <project> --dir <skills folder>` writes the mapper as its
+own self-contained skill folder (`SKILL.md`, `scripts/`, `mapper/`), so any agent can
+call it later, on this machine or another one.
 
 For full detail (every candidate and score), use the engine directly:
 
 ```python
 import sys
-sys.path.insert(0, "/absolute/path/to/taxonomy-mapper/scripts")
+sys.path.insert(0, "/absolute/path/to/mapper-builder/scripts")
 
 from taxomap_core.config import load_config
 from taxomap_core.engine import Mapper, as_queries

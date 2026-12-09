@@ -1,5 +1,5 @@
 # Tooling configuration for the repository. The skill itself has no build step:
-# skills/taxonomy-mapper/scripts/taxomap.py declares its own dependencies (PEP 723).
+# skills/mapper-builder/scripts/taxomap.py declares its own dependencies (PEP 723).
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

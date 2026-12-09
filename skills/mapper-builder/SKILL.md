@@ -1,16 +1,18 @@
 ---
-name: taxonomy-mapper
-description: Builds a reusable matcher that maps free text (product names, job titles, skills, diagnoses, survey answers, messy labels, distinct values of a column) onto the entries of a taxonomy, ontology, code list or controlled vocabulary, one text in and one entry out. Embeddings plus an optional reranker and AI judge, local by default with no API key. Asks seven quick questions, builds and measures the matcher with bundled scripts, and hands over a command, a Python function and a dedicated skill. Use when the user wants to map, match, normalize, standardize, code, classify or link text to a taxonomy, ontology, dictionary, catalog, category list or code list (ICD, SNOMED, ESCO, O*NET, NAICS, HS codes, product categories, an internal list), mentions entity linking or semantic matching against a fixed list, needs many distinct values grouped into set categories, or wants an embedding + rerank + LLM-judge pipeline, even if they never say "taxonomy".
+name: mapper-builder
+description: Builds a mapper, a small reusable skill that takes any text and returns the matching entry of a fixed list (taxonomy, ontology, code list, controlled vocabulary or a hard-coded list of categories), for one text or a whole batch. Use when the user wants to map, match, normalize, standardize, reconcile, code, classify or link job titles, skills, departments, product names, diagnoses, rejection reasons, survey answers or any messy column to ESCO, O*NET, ICD, SNOMED, NAICS, HS codes, product categories or an internal list, even if the user never says taxonomy or mapper. Asks seven quick questions (embedding model, optional reranker and AI judge, local by default with no API key), builds and measures the matcher with bundled scripts, and exports it as its own skill folder that Claude, Codex or any agent can call later. Also for entity linking, semantic matching against a fixed list, or an embedding + rerank + LLM-judge pipeline.
 license: MIT
 compatibility: Requires Python 3.9+ and a shell (the default local models need 3.10+). Core dependencies are numpy and pyyaml (resolved automatically with uv, or pip install). Network access is needed only for the one-time download of local models, for online models, vector databases or taxonomy URLs.
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
-# Taxonomy Mapper
+# Mapper Builder
 
-Build a matcher that turns messy texts into entries of a fixed list, and hand it over
-so it can be used anywhere: one text in, one taxonomy entry out.
+Build a **mapper**: a small skill that takes a text and returns the matching entry of a
+fixed list (one text or a batch in, the same number of answers out). Each run of this
+skill produces one mapper; a user can have several (job titles, skills, departments,
+rejection reasons...), and any agent picks the right one by its name.
 
 The work is split in two. The bundled engine (`scripts/taxomap.py`) does everything
 deterministic: ingesting the taxonomy, embedding, searching, reranking, calling a
@@ -31,8 +33,17 @@ come first, so most texts never reach the slow ones.
 | AI judge | Picks one candidate or "none of these", with a one-line reason | a few seconds per text locally on a CPU, about 1 s online | off; local model when on |
 | Decision | `matched`, unsure (`review`) or `no_match` | | always |
 
-The result is a project folder (`taxomap/`) that works as a matcher: the `match`
-command, a Python function, and a small skill named after the mapping (step 7).
+The deliverable is one self-contained folder, written in step 7:
+
+```
+map-to-<taxonomy>/
+├── SKILL.md      # when to use it and the exact command; any agent can read it
+├── scripts/      # a copy of the engine
+└── mapper/       # the taxonomy, the chosen settings and the search index
+```
+
+While you build, the work happens in a project folder (`taxomap/`); the export copies
+what the mapper needs out of it.
 
 ## Ground rules
 
@@ -62,7 +73,7 @@ All paths in this skill are relative to the folder that contains this file. Reso
 it once to an absolute path and reuse it:
 
 ```bash
-TAXOMAP="/absolute/path/to/taxonomy-mapper/scripts/taxomap.py"
+TAXOMAP="/absolute/path/to/mapper-builder/scripts/taxomap.py"
 uv run --with fastembed "$TAXOMAP" --help    # uv installs everything on the fly
 python "$TAXOMAP" --help                     # or: pip install numpy pyyaml fastembed
 ```
@@ -154,7 +165,7 @@ where you offer the online option instead.
 - [ ] 4. Checked examples, measured accuracy, confidence bar (questions 5 and 7)
 - [ ] 5. Unsure matches (question 6)
 - [ ] 6. Run on the user's texts
-- [ ] 7. Hand over the matcher
+- [ ] 7. Export the mapper skill and hand it over
 ```
 
 ### 1. Taxonomy
@@ -268,29 +279,37 @@ or no_match), `no_match.csv`, `review_queue.csv` (the unsure texts, most frequen
 first), `mappings.jsonl` and `report.md`. Summarize: share matched, unsure and
 unmatched, and which step answered how many.
 
-### 7. Hand over the matcher
+### 7. Hand over the mapper
 
-The matcher is the deliverable. Show the user how to call it:
-
-```bash
-"$TAXOMAP" match -c taxomap "55in oled tv"          # -> 404 :: Televisions (exact)
-"$TAXOMAP" match -c taxomap "first" "second" --json  # status matched | unsure | no_match
-```
-
-From Python: `from taxomap_core.matcher import load` (after adding the `scripts`
-folder to `sys.path`), then `load("taxomap").match("text")`. Then offer to write a
-small skill for it, so any agent can use the matcher later without this setup:
+Export the mapper as its own skill. This is the deliverable:
 
 ```bash
-"$TAXOMAP" export-skill -c taxomap --dir <skills folder>   # e.g. ~/.claude/skills
+"$TAXOMAP" export-skill -c taxomap --dir <skills folder>
 ```
 
-It is named after the taxonomy (`map-to-esco-skills`; `--name` to change it), carries
-its own copy of the engine, and points at the project folder, which must stay where
-it is. Finish with a short summary: the choices made, what was set by default,
-accuracy (measured, or "estimated, not measured"), the share matched and unsure, and
-how to run it again. For recurring runs, taxonomy updates, the review-and-learn loop,
-audits and SSSOM export, read `references/operations.md`.
+Use the folder where the user's agent loads skills: `~/.claude/skills` for Claude Code
+(personal) or `.claude/skills` in a project, `~/.codex/skills` for Codex, or any folder
+the user names (Claude Desktop and claude.ai take the folder zipped, uploaded in
+Settings). It is named after the taxonomy (`map-to-esco-skills`; `--name` to change
+it). The folder is self-contained, so it can be moved, copied to another machine or
+shared; API keys are never copied into it.
+
+Show the user one call, from inside the exported folder:
+
+```bash
+uv run --with fastembed scripts/taxomap.py match -c mapper "55in oled tv"
+# 55in oled tv  ->  404 :: Televisions  (exact, score 1.0)
+```
+
+Add `--json` for a JSON object per text (`status` is `matched`, `unsure` or
+`no_match`), `--stdin` for one text per line, or `map --input <file> --column <col>`
+for a CSV. From Python: add `scripts` to `sys.path`, then
+`from taxomap_core.matcher import load` and `load("mapper").match("text")`.
+
+Finish with a short summary: where the mapper skill is, the choices made, what was
+set by default, accuracy (measured, or "estimated, not measured"), the share matched
+and unsure. For recurring runs, taxonomy updates, the review-and-learn loop, audits
+and SSSOM export, read `references/operations.md`.
 
 ## Returning to an existing project
 

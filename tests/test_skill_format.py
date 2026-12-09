@@ -128,7 +128,7 @@ def test_config_reference_lists_every_key():
 def test_plugin_manifests_are_consistent():
     plugin = json.loads((REPO / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     market = json.loads((REPO / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
-    assert plugin["name"] == "taxonomy-mapper"
+    assert plugin["name"] == "mapper-builder"
     assert market["name"] and market["owner"]["name"]
     entry = market["plugins"][0]
     assert entry["name"] == plugin["name"] and entry["source"] == "./"

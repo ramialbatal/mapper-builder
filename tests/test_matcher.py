@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 import sys
 import types
 
@@ -70,13 +71,28 @@ def test_export_skill_writes_a_usable_skill(indexed, tmp_path, capsys):
     skill = skills / "map-to-example-skills"
     text = (skill / "SKILL.md").read_text()
     assert text.startswith("---\nname: map-to-example-skills\ndescription: Maps texts to Example skills")
-    assert str(indexed.resolve()) in text and "not measured yet" in text
+    assert str(indexed.resolve()) not in text and "-c mapper" in text and "not measured yet" in text
+    assert (skill / "mapper" / "taxomap.yaml").is_file() and (skill / "mapper" / "index").is_dir()
+    assert not (skill / "mapper" / "runs").exists()
     assert (skill / "scripts" / "taxomap.py").is_file() and (skill / "scripts" / "taxomap_core" / "matcher.py").is_file()
     assert not list(skill.rglob("__pycache__"))
     assert run("export-skill", "-c", str(indexed), "--dir", str(skills)) == 2  # exists: needs --force
     assert run("export-skill", "-c", str(indexed), "--dir", str(skills), "--force", "--name", "my-codes") == 0
     assert (skills / "my-codes" / "SKILL.md").is_file()
     assert run("export-skill", "-c", str(indexed), "--dir", str(skills), "--name", "Bad Name") == 2
+
+
+def test_exported_mapper_runs_on_its_own(indexed, tmp_path_factory, monkeypatch, capsys):
+    skills = tmp_path_factory.mktemp("skills")
+    assert run("export-skill", "-c", str(indexed), "--dir", str(skills), "--name", "moved") == 0
+    moved = tmp_path_factory.mktemp("elsewhere") / "moved"
+    shutil.move(str(skills / "moved"), moved)
+    shutil.rmtree(indexed)  # the original project is gone
+    monkeypatch.chdir(moved)
+    capsys.readouterr()
+    assert run("match", "-c", "mapper", "python", "--json") == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["status"] == "matched" and answer["text"] == "python"
 
 
 def test_required_packages_follow_the_settings(indexed):

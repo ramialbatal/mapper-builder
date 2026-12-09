@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.0
+
+Renamed to **mapper-builder**: the skill builds mappers, and each mapper is a skill.
+
+- New name for the skill, plugin and repository (`taxonomy-mapper` → `mapper-builder`).
+- `export-skill` now writes a self-contained folder (`SKILL.md`, `scripts/`, `mapper/`
+  with the taxonomy, settings and index). It no longer points back at the project
+  folder, so it can be moved, copied to another machine or shared. Run outputs,
+  caches, drafts and `.env` files are left out.
+- README rewritten around what a mapper is, what it outputs and how to use it.
+
 ## 0.2.0
 
 The skill now builds a matcher you can use anywhere, after seven quick questions.
@@ -53,6 +64,6 @@ First release.
   other matcher, for before/after comparisons.
 - Outputs keep accepted matches (`match_*`) apart from unconfirmed guesses
   (`suggested_*`); `no_match.csv` lists strings without an entry.
-- Test cases for the skill itself under `skills/taxonomy-mapper/evals/`.
+- Test cases for the skill itself under `skills/mapper-builder/evals/`.
 - `convert_rdf.py` for SKOS vocabularies and OWL ontologies.
 - Optional SSSOM 1.0 export of accepted mappings.

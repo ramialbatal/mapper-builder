@@ -1,19 +1,28 @@
 {
-  "name": "taxonomy-mapper",
+  "name": "mapper-builder",
   "owner": {
     "name": "ramialbatal",
     "url": "https://github.com/ramialbatal"
   },
   "metadata": {
-    "description": "Agent skill for mapping free text onto taxonomies, ontologies and code lists."
+    "description": "Agent skill that builds mappers: messy text in, the matching entry of your list out."
   },
   "plugins": [
     {
-      "name": "taxonomy-mapper",
+      "name": "mapper-builder",
       "source": "./",
-      "description": "Map free-text strings onto a standard taxonomy, ontology or code list with embeddings, an optional reranker and an optional LLM judge. Guided setup, evaluation on a gold set, calibrated thresholds and a review loop.",
+      "description": "Build mappers: an agent skill that turns messy text into the matching entry of your list (taxonomy, code list or your own categories), one text or a batch. Seven quick questions, local by default, no API key. Each mapper is saved as its own skill any agent can call.",
       "category": "data",
-      "keywords": ["taxonomy", "ontology", "entity-linking", "embeddings", "reranking", "llm-judge"]
+      "keywords": [
+        "mapper",
+        "text-normalization",
+        "entity-linking",
+        "taxonomy",
+        "data-reconciliation",
+        "semantic-matching",
+        "embeddings",
+        "reranking"
+      ]
     }
   ]
 }

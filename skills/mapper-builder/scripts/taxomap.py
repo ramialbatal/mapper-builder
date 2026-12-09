@@ -27,7 +27,7 @@ Typical order:
   audit     draw a random sample of a run's decisions to check by hand, then score it
   score     score the output of another matcher against the same gold set
   status    show the state of a project and check its settings
-  export-skill  write a small skill that lets any agent use this project's matcher
+  export-skill  write the mapper as its own self-contained skill folder
 
 Summaries go to stdout, progress to stderr. Add --json for machine-readable output.
 """
@@ -301,36 +301,44 @@ description: {description}
 
 # {title}
 
-A ready matcher for **{taxonomy}** ({concepts} entries), set up with the
-taxonomy-mapper skill. Use it whenever texts need to be matched, standardized or coded to
-{taxonomy}: one text or a whole column. Do not rebuild anything; just call it.
+A ready mapper for **{taxonomy}** ({concepts} entries), built with the mapper-builder
+skill. Give it a text, get back the matching {taxonomy} entry (or "unsure", or "no
+match"). Works for one text or thousands. Do not rebuild anything; just call it.
+
+This folder is self-contained: `scripts/` is the engine, `mapper/` holds the taxonomy,
+the settings and the search index. Run the commands below from this folder.
 
 ## Match texts
 
 ```bash
-{run} match -c "{project}" "first text" "second text" --json
+{run} match -c mapper "first text" "second text" --json
 ```
 
 One JSON object per text (a single object for one text):
 
+```json
+{{"text": "...", "status": "matched", "id": "...", "label": "...", "path": "...",
+ "score": 0.91, "confidence": null, "estimated": false, "answered_by": "search",
+ "reason": "...", "best_guess": null}}
+```
+
 - `status`: `matched` (use `id` and `label`), `unsure` (nothing accepted; `best_guess`
   holds the most likely entry when kept) or `no_match` (the taxonomy has no entry for it)
 - `estimated`: true when the match was accepted without measured thresholds
-- `score`, `answered_by` and `reason`: how the decision was made
 
-For many texts, pipe one per line with `--stdin`, or map a file and get a CSV with
-`{run} map -c "{project}" --input <file> --column <column>` (results in the run folder it
+For many texts, pass them one per line with `--stdin`, or map a CSV column with
+`{run} map -c mapper --input <file> --column <column>` (results in the run folder it
 prints; `match_id` / `match_label` are filled only for accepted rows).
 
-From Python:
+From Python (with this folder as the working directory, or absolute paths):
 
 ```python
 import sys
-sys.path.insert(0, "{scripts}")
+sys.path.insert(0, "scripts")
 from taxomap_core.matcher import load
 
-with load("{project}") as matcher:
-    matcher.match("some text")                    # one text
+with load("mapper") as matcher:
+    matcher.match("some text")                    # one text  -> dict as above
     matcher.match_many(["text one", "text two"])  # many, faster
 ```
 
@@ -338,9 +346,50 @@ with load("{project}") as matcher:
 
 {settings}
 
-To change a setting, edit `{project}/taxomap.yaml` (re-run `index` after changing the
+To change a setting, edit `mapper/taxomap.yaml` (re-run `index` after changing the
 embedding model). Accuracy: {accuracy}
 """
+
+# Files of a project that are not part of a shareable mapper: run outputs, raw
+# downloads, caches of queried texts, drafts and secrets.
+EXPORT_SKIP = ("runs", "sources", "cache", ".env", ".env.*", "gold_draft.csv", "__pycache__", "*.pyc")
+
+
+def _export_mapper(config, project: Path, dest: Path) -> None:
+    """Copy the project into dest, pulling in files it references from elsewhere."""
+    import yaml
+
+    skip = shutil.ignore_patterns(*EXPORT_SKIP)
+
+    def ignore(folder, names):  # also skip the export itself when it is written inside the project
+        return set(skip(folder, names)) | {n for n in names if (Path(folder) / n).resolve() == dest.parent.resolve()
+                                           or (Path(folder) / n).resolve() == dest.resolve()}
+
+    shutil.copytree(project, dest, ignore=ignore)
+    raw = yaml.safe_load((project / "taxomap.yaml").read_text(encoding="utf-8")) or {}
+    changed = False
+    for section, key in (("taxonomy", "path"), ("store", "path"), ("retrieval", "aliases")):
+        value = (raw.get(section) or {}).get(key)
+        if not value:
+            continue
+        source = config.path(value).resolve()
+        try:
+            source.relative_to(project)
+            continue  # already inside, already copied
+        except ValueError:
+            pass
+        if not source.exists():
+            continue
+        target = dest / source.name
+        if source.is_dir():
+            shutil.copytree(source, target, dirs_exist_ok=True)
+        else:
+            shutil.copy2(source, target)
+        raw[section][key] = source.name
+        changed = True
+    if changed:
+        (dest / "taxomap.yaml").write_text(yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+                                           encoding="utf-8")
 
 
 def cmd_export_skill(args: argparse.Namespace) -> None:
@@ -358,17 +407,17 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
     target = Path(args.dir).expanduser().resolve() / name
     if target.exists() and not args.force:
         raise TaxomapError(f"{target} already exists; pass --force to replace it.")
-    scripts = target / "scripts"
     if target.exists():
         shutil.rmtree(target)
+    scripts = target / "scripts"
     scripts.mkdir(parents=True)
     here = Path(__file__).resolve().parent
     shutil.copy2(here / "taxomap.py", scripts / "taxomap.py")
     shutil.copytree(here / "taxomap_core", scripts / "taxomap_core",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    _export_mapper(config, project, target / "mapper")
     packages = required_packages(config)
-    script = scripts / "taxomap.py"
-    run = "uv run " + "".join(f"--with {p} " for p in packages) + f'"{script}"'
+    run = "uv run " + "".join(f"--with {p} " for p in packages) + "scripts/taxomap.py"
     stages = [f"- Embedding model: {config['embedding']['provider']} {config['embedding']['model'] or ''}".rstrip()]
     stages.append(f"- Reranker: {config['rerank']['provider']} {config['rerank']['model'] or 'default'}, top "
                   f"{config['rerank']['top_n']}" if config["rerank"]["enabled"] else "- Reranker: off")
@@ -378,21 +427,28 @@ def cmd_export_skill(args: argparse.Namespace) -> None:
     if packages:
         stages.append("- Needs: " + ", ".join(packages) + " (the `uv run --with` line above installs them; "
                       "without uv: `pip install " + " ".join(packages) + " numpy pyyaml` and use `python`)")
-    calibration = config.path("calibration.json")
-    accuracy = ("measured on checked examples; see `" + str(calibration) + "`." if calibration.is_file()
+    keys = [config[s].get("api_key_env") for s in ("embedding", "rerank", "judge")
+            if (s == "embedding" or config[s]["enabled"]) and config[s].get("api_key_env")]
+    if keys:
+        stages.append("- API keys (not included; set them in the environment or in `mapper/.env`): "
+                      + ", ".join(f"`{k}`" for k in keys))
+    accuracy = ("measured on checked examples; see `mapper/calibration.json`."
+                if (target / "mapper" / "calibration.json").is_file()
                 else "not measured yet (no checked examples); matches without a judge are estimated.")
     description = args.description or (
-        f"Maps texts to {taxonomy} with a ready, tested matcher: one text in, the matching {taxonomy} entry "
-        f"out, or unsure / no match. Use whenever a text, a list or a column of values needs to be matched, "
-        f"standardized, classified or coded to {taxonomy}, even if the user does not name this skill."
+        f"Maps texts to {taxonomy}: one text in, the matching {taxonomy} entry out (or unsure / no match), "
+        f"for a single text or a whole list. Use whenever a text, a list or a column of values needs to be "
+        f"matched, normalized, standardized, classified or coded to {taxonomy}, even if the user does not "
+        f"name this skill."
     )
     (target / "SKILL.md").write_text(SKILL_TEMPLATE.format(
         name=name, description=description.replace("\n", " "), title=name.replace("-", " ").capitalize(),
-        taxonomy=taxonomy, concepts=concepts, run=run, project=project, scripts=scripts,
+        taxonomy=taxonomy, concepts=concepts, run=run,
         settings="\n".join(stages), accuracy=accuracy,
     ), encoding="utf-8")
     emit(args, {"skill": str(target), "name": name, "project": str(project), "packages": packages},
-         f"Wrote the skill '{name}' to {target}\nIt uses the project at {project}; keep that folder in place.")
+         f"Wrote the mapper skill '{name}' to {target}\n"
+         f"It is self-contained (SKILL.md, scripts/, mapper/): move, copy or share the folder as is.")
 
 
 def cmd_map(args: argparse.Namespace) -> None:
@@ -930,7 +986,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--context", help="context passed with every text")
     p.add_argument("--stdin", action="store_true", help="also read texts from standard input, one per line")
 
-    p = add("export-skill", cmd_export_skill, "Write a small skill that lets any agent use this project's matcher.")
+    p = add("export-skill", cmd_export_skill, "Write the mapper as its own self-contained skill folder (SKILL.md, scripts/, mapper/).")
     p.add_argument("--dir", required=True, help="skills folder to write into (for example ~/.claude/skills)")
     p.add_argument("--name", help="skill name (default: map-to-<taxonomy name>)")
     p.add_argument("--description", help="override the generated description")

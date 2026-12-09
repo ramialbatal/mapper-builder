@@ -2,18 +2,18 @@
 
 Thanks for helping. This project has two halves, and both matter:
 
-- **The skill** (`skills/taxonomy-mapper/SKILL.md` and `references/`): what an agent
+- **The skill** (`skills/mapper-builder/SKILL.md` and `references/`): what an agent
   reads. Changes here alter how thousands of conversations go, so keep them short,
   explain the reason behind each instruction, and avoid adding rules for one-off
   cases.
-- **The engine** (`skills/taxonomy-mapper/scripts/`): deterministic Python that the
+- **The engine** (`skills/mapper-builder/scripts/`): deterministic Python that the
   agent runs. It has no dependencies beyond `numpy` and `pyyaml` unless an optional
   feature is used.
 
 ## Setup
 
 ```bash
-git clone https://github.com/ramialbatal/taxonomy-mapper && cd taxonomy-mapper
+git clone https://github.com/ramialbatal/mapper-builder && cd mapper-builder
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m pytest
@@ -59,11 +59,11 @@ TAXOMAP_TEST_PG_URL=postgresql://postgres:postgres@localhost:5432/postgres pytho
 
 ## Releasing
 
-1. Bump the version in `skills/taxonomy-mapper/scripts/taxomap_core/__init__.py`, in
+1. Bump the version in `skills/mapper-builder/scripts/taxomap_core/__init__.py`, in
    the `metadata.version` field of `SKILL.md` and in `.claude-plugin/plugin.json`
    (installed plugins only update when this number changes); add a section to
    `CHANGELOG.md`. A test checks that the four agree.
 2. Run the tests.
-3. Build the upload archive: `cd skills && zip -r ../taxonomy-mapper.zip taxonomy-mapper -x "*/__pycache__/*"`.
-4. Tag (`git tag v0.1.0 && git push --tags`) and attach `taxonomy-mapper.zip` to the
+3. Build the upload archive: `cd skills && zip -r ../mapper-builder.zip mapper-builder -x "*/__pycache__/*"`.
+4. Tag (`git tag v0.1.0 && git push --tags`) and attach `mapper-builder.zip` to the
    GitHub release.

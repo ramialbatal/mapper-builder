@@ -2,7 +2,7 @@
 
 This is what a set-up project is for. Use it from Python:
 
-    import sys; sys.path.insert(0, "/path/to/taxonomy-mapper/scripts")
+    import sys; sys.path.insert(0, "/path/to/mapper-builder/scripts")
     from taxomap_core.matcher import load
 
     with load("taxomap") as matcher:

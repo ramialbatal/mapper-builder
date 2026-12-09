@@ -20,7 +20,7 @@ import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
-SKILL = REPO / "skills" / "taxonomy-mapper"
+SKILL = REPO / "skills" / "mapper-builder"
 EXAMPLE = SKILL / "assets" / "example"
 sys.path.insert(0, str(SKILL / "scripts"))
 

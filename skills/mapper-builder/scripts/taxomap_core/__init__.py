@@ -1,8 +1,8 @@
-"""taxomap_core: engine behind the taxonomy-mapper skill.
+"""taxomap_core: engine behind the mapper-builder skill.
 
 Maps free-text strings onto the concepts of a taxonomy with a staged pipeline:
 alias/exact match -> dense retrieval (+ optional lexical fusion) -> optional
 reranker -> optional LLM judge -> decision (matched / review / no_match).
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

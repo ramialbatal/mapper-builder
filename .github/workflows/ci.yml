@@ -68,11 +68,11 @@ jobs:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v5
       - name: Validate SKILL.md against the Agent Skills specification
-        run: uvx --from skills-ref agentskills validate skills/taxonomy-mapper
+        run: uvx --from skills-ref agentskills validate skills/mapper-builder
       - name: Run the bundled example end to end (no keys; the default local model downloads once)
         run: |
-          T=skills/taxonomy-mapper/scripts/taxomap.py
-          E=skills/taxonomy-mapper/assets/example
+          T=skills/mapper-builder/scripts/taxomap.py
+          E=skills/mapper-builder/assets/example
           uv run --python 3.12 --with fastembed $T init --dir /tmp/demo
           uv run --python 3.12 --with fastembed $T ingest -c /tmp/demo --source $E/taxonomy.csv --id-col code --label-col name \
             --synonyms-col alt_names --definition-col description --parent-col parent_code
