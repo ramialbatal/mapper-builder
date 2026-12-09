@@ -1,4 +1,6 @@
-# taxonomy-mapper
+<div align="center">
+
+<img src="docs/banner.svg" alt="taxonomy-mapper: messy text, mapped to your list, with a measured accuracy" width="760">
 
 **An agent skill that maps messy text onto a standard taxonomy, and tells you how
 often it is right.**
@@ -7,6 +9,10 @@ often it is right.**
 [![skills.sh](https://skills.sh/b/ramialbatal/taxonomy-mapper)](https://skills.sh/ramialbatal/taxonomy-mapper)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-4b6bfb)](https://agentskills.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+**[Demo](#demo) · [When it is worth it](#when-it-is-worth-it) · [How it works](#how-it-works) · [Install](#install) · [FAQ](#faq)**
+
+</div>
 
 You extracted `"haggling with suppliers"`, `"k8s"` and `"people mgmt"` from a pile of
 documents. Your taxonomy says `Negotiation`, `Container orchestration` and `People
@@ -51,6 +57,30 @@ What a row looks like:
 The 75% and 100% are real measurements on 24 labeled titles (labeled by an AI
 agent, so indicative only). For comparison, a spelling-only matcher scored 46% and 75%
 on the same titles. The rows in the table are illustrative.
+
+## When it is worth it
+
+**It shines when:**
+
+- **The list is big.** Hundreds to hundreds of thousands of entries. Search narrows
+  them to about ten candidates in milliseconds, so the cost per string stays flat
+  however long the list gets.
+- **There is volume, or it repeats.** Thousands of strings, or a new batch every
+  month. Corrections are remembered, so every run is cheaper than the last.
+- **Mistakes cost something.** Billing codes, reporting, anything a person relies on.
+  You get a measured precision, and unsure rows go to a person instead of being guessed.
+- **Results must be repeatable.** Same input, same settings, same output, with a
+  record of why each row was decided.
+- **The data must stay private.** It runs fully on your machine with free local models.
+
+**It is overkill when:**
+
+- **The list is short and the job is one-off.** A few dozen entries and a few hundred
+  strings: paste both into a good AI model and check the answers yourself.
+- **Nobody will check the results.** The skill's strength is measuring and reviewing.
+  If "roughly right" is fine and no one looks, a plain model call is simpler.
+- **There is no fixed list.** Grouping similar names with no reference list (merging
+  "IBM" and "International Business Machines") is a different job: entity resolution.
 
 ## Why not just take the top cosine match?
 
