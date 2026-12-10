@@ -48,7 +48,8 @@ map-to-rejection-reasons/
 ```
 
 Put the folder where your agent loads skills, or move, copy or share it. It runs
-anywhere with Python. API keys are never copied into it.
+anywhere with Python. API keys are never copied into it. Its size grows with your list:
+a few MB for a short list, about 165 MB for ESCO's 10,715 skills (mostly the search index).
 
 ## Use a mapper
 
@@ -78,8 +79,8 @@ Each text gets one answer:
 
 | `status` | Meaning |
 |---|---|
-| `matched` | The entry in `id` and `label` |
-| `unsure` | Nothing accepted; `best_guess` holds the likely entry, if you chose to keep it |
+| `matched` | Confident: the entry is in `id` and `label` |
+| `unsure` | Probably right, for you to check if you like: the likely entry is in `best_guess` (unless you chose not to keep guesses) |
 | `no_match` | Your list has no entry for this text |
 
 Store the answers wherever you like. A CSV in, a CSV out works too: `match` becomes
@@ -122,9 +123,12 @@ Needs Python 3.10+. With [uv](https://docs.astral.sh/uv/) nothing else to instal
 
 Each text goes through cheap steps first and stops as soon as one can answer:
 exact name, then meaning plus keyword search, then an optional reranker and an
-optional AI judge. If you check about 50 examples, the mapper measures its accuracy
-and sets the bar for accepting a match on its own. Without examples, it accepts only
-clear matches and marks the rest as unsure.
+optional AI judge. Every answer is labelled confident or unsure. If you check about
+50 examples, the mapper measures its accuracy and decides from that when to say
+confident. Without examples, it says confident only when its search methods clearly
+agree, and marks the rest unsure, for you to check if you like. With the AI judge on,
+it also trusts the judge's own confidence, which small local models tend to overstate,
+so check some examples first.
 
 Any embedding model, reranker or judge works: the local defaults, a Hugging Face
 model, Ollama or LM Studio, or an online service (OpenAI, Cohere, Voyage, Jina,
@@ -137,12 +141,20 @@ Chroma. Your list can be a CSV, Excel, JSON or RDF file, a link, or a known stan
 **Do I need an API key?** No. The defaults run on your computer. Online models are optional.
 
 **Do I need a GPU?** No. The default search model is small (about 70 MB). The optional
-local AI judge is slow on a CPU (seconds per text), so the default is no judge.
+local AI judge is slow on a CPU (15 to 30 seconds per text), so the default is no judge.
 
 **How accurate is it?** It depends on your list and your texts, so the skill measures it on
-your own examples rather than quoting a number. On the O*NET job-title benchmark,
-without any examples, it accepted 10% of titles on its own, and 88% of those were
-right. It marked the rest as unsure instead of guessing.
+your own examples rather than quoting a number. Two tests without any checked examples:
+
+| Test | Labelled confident | Right when confident | Right overall |
+|---|---|---|---|
+| O*NET job titles | 10% | 88% | not measured |
+| 304 everyday skills to ESCO's 10,715 skills, default | 17% | 96% | 62% |
+| same, with the reranker | 17% | 96% | 73% |
+| same, with the local AI judge | 99% | 76% | 76% |
+
+"Right overall" counts every answer, confident or unsure. The judge picks best but
+labels almost everything confident, so its confidence needs checking on your examples.
 
 **Can I use it without an agent?** Yes, the engine is a plain Python script:
 `python skills/mapper-builder/scripts/taxomap.py --help`.
