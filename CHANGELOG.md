@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.4.0
+
+Found while testing a mapper on 304 everyday skills against ESCO's 10,715 skills: the
+default local judge rated 99% of its answers `high`, and only 76% of those were right.
+
+- The judge's answers are unsure until checked. A model's own confidence is not a
+  measurement, so before `tune` every judge answer is `review` (unsure) with its pick
+  as the best guess, flagged `judge_uncalibrated`.
+- `tune` checks the judge. With a judge on, it runs the judge on every example,
+  measures how often each confidence level is right, and keeps only the levels that
+  reach `--target-precision` (at least 10 answers behind them). They are stored in
+  `calibration.json` and dropped when the judge or the search before it changes.
+  `tune --no-judge` skips this.
+- `judge.auto_accept` now defaults to `null` (decided by `tune`). A hand-set list such
+  as `[high]` is still used as given. **Existing projects** whose `taxomap.yaml`
+  says `auto_accept: [high]` keep the old behaviour; set it to `null` to switch.
+- `status` reports whether the judge's confidence has been checked.
+- `eval` says when the judge is unchecked; docs give the measured local judge speed
+  (15 to 30 s per text on a CPU).
+
 ## 0.3.3
 
 Found while testing a mapper on 336 skill texts against O*NET Skills and Knowledge.

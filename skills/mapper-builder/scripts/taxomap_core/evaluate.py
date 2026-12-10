@@ -368,6 +368,12 @@ def _notes(n: int, n_none: int, stages: dict[str, Any], final: dict[str, Any], m
                 f"Hybrid fusion lowers accuracy@1 by {-delta:.0%} here. Set retrieval.hybrid.enabled: false "
                 "unless a reranker or judge follows (they benefit from the wider candidate pool)."
             )
+    if mapper.stages["judge"] and not mapper.judge_calibrated:
+        notes.append(
+            "The judge's confidence has not been checked yet, so all its answers are marked unsure. "
+            "Run `taxomap.py tune` on these examples: it measures how often each confidence level is right "
+            "and trusts only the levels that reach the target."
+        )
     if not mapper.calibrated and not mapper.stages["judge"]:
         notes.append(
             "Thresholds are not calibrated: besides alias and exact matches, only rows where the search methods "
@@ -377,7 +383,7 @@ def _notes(n: int, n_none: int, stages: dict[str, Any], final: dict[str, Any], m
     if precision is not None and precision < 0.9 and final["auto_matched"] >= 10:
         notes.append(
             f"Auto-match precision is {precision:.0%}. Tighten thresholds (`taxomap.py tune --target-precision`) "
-            "or restrict judge.auto_accept to [high]."
+            "or let `taxomap.py tune` decide which judge confidence levels to trust."
         )
     return notes
 
@@ -565,6 +571,57 @@ def tune(mapper: Mapper, gold: list[dict[str, Any]], target_precision: float = 0
         )
     calibration["notes"] = notes
     return calibration
+
+
+JUDGE_LEVELS = ("high", "medium", "low")
+
+
+def tune_judge(mapper: Mapper, gold: list[dict[str, Any]], target_precision: float = 0.95,
+               min_support: int = 10) -> dict[str, Any]:
+    """Measure how often each judge confidence level is right, and pick the levels to trust.
+
+    Levels are added from `high` down while the share of right answers among all trusted
+    levels stays at or above `target_precision`. `mapper` must run the judge on every row.
+    """
+    results = mapper.map([Query(g["text"], g["context"]) for g in gold])
+    counts = {level: [0, 0] for level in JUDGE_LEVELS}
+    for g, r in zip(gold, results):
+        if r["stage"] != "judge" or r["confidence"] not in counts or "judge_votes_disagree" in r["flags"]:
+            continue
+        right = r["concept_id"] in g["expected"] if g["expected"] else r["concept_id"] is None
+        counts[r["confidence"]][0] += int(right)
+        counts[r["confidence"]][1] += 1
+    trusted: list[str] = []
+    correct = total = 0
+    for level in JUDGE_LEVELS:
+        c, n = counts[level]
+        if not n:
+            continue
+        if (correct + c) / (total + n) < target_precision:
+            break
+        trusted.append(level)
+        correct, total = correct + c, total + n
+    judged = sum(n for _, n in counts.values())
+    notes = []
+    if trusted and total < min_support:
+        notes.append(f"Only {total} judge answers back these levels (at least {min_support} are needed), "
+                     "so none is trusted yet. Label more examples.")
+        trusted, correct, total = [], 0, 0
+    if not trusted and judged:
+        best = max((c / n for c, n in counts.values() if n), default=0)
+        notes.append(f"No judge confidence level reaches {target_precision:.0%} right (the best is {best:.0%}). "
+                     "The judge's answers stay unsure: its pick is the suggestion to check.")
+    return {
+        "auto_accept": trusted,
+        "precision": correct / total if total else None,
+        "precision_ci95_low": wilson_interval(correct, total)[0] if total else None,
+        "trusted_rows": total,
+        "calibrated_on": judged,
+        "levels": {level: {"n": n, "correct": c, "precision": c / n}
+                   for level, (c, n) in counts.items() if n},
+        "setup": mapper.judge_setup,
+        "notes": notes,
+    }
 
 
 # --------------------------------------------------------------------------- #

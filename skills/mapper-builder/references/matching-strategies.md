@@ -188,9 +188,10 @@ item, so `broader` is the normal answer and no sign of a weak match. If the user
 does not need the distinction, say so in `judge.guidance` ("The entries are
 categories; when the item belongs in the category, use relation exact").
 
-Decisions: a choice with a confidence listed in `judge.auto_accept` (default
-`[high]`) becomes `matched`; other choices become `review` with the judge's pick as
-the suggestion. NONE follows the same rule: with an accepted confidence it becomes
+Decisions: until `tune` has checked the judge on examples, every choice becomes
+`review` with the judge's pick as the suggestion (flag `judge_uncalibrated`). After
+that, a choice with a confidence level `tune` found reliable (or one listed by hand
+in `judge.auto_accept`) becomes `matched`; other choices stay `review`. NONE follows the same rule: with an accepted confidence it becomes
 `no_match`, otherwise the row goes to review flagged `judge_none_unsure`, with
 "no entry fits" as the suggestion a person confirms or corrects. An unsure "nothing
 fits" is exactly the case where the right entry may sit just outside the shortlist.
@@ -249,9 +250,9 @@ Settings that matter:
 - **`votes`**: with `votes: 2` the judge is asked twice with different candidate
   orders. If the two answers differ, the row goes to review flagged
   `judge_votes_disagree`. Doubles the cost; use it for high-stakes mappings.
-- **`auto_accept`**: `[high]` by default. `[high, medium]` automates more and
-  accepts more errors; `eval` reports accuracy per confidence level so the user can
-  decide with numbers.
+- **`auto_accept`**: `null` by default, meaning `tune` decides from checked examples.
+  A hand-set list such as `[high]` skips that check and is used as given: only do
+  this when the user accepts unmeasured confidence.
 - **`effort`** (`anthropic` provider): reasoning effort for models that support it
   (default `low`, which suits this narrow task). Set to `null` for models that reject
   the setting.

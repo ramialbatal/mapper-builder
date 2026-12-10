@@ -126,9 +126,9 @@ exact name, then meaning plus keyword search, then an optional reranker and an
 optional AI judge. Every answer is labelled confident or unsure. If you check about
 50 examples, the mapper measures its accuracy and decides from that when to say
 confident. Without examples, it says confident only when its search methods clearly
-agree, and marks the rest unsure, for you to check if you like. With the AI judge on,
-it also trusts the judge's own confidence, which small local models tend to overstate,
-so check some examples first.
+agree, and marks the rest unsure, for you to check if you like. The AI judge's
+answers stay unsure until checked examples show how often its "high confidence" is
+really right: small local models tend to call almost everything high.
 
 Any embedding model, reranker or judge works: the local defaults, a Hugging Face
 model, Ollama or LM Studio, or an online service (OpenAI, Cohere, Voyage, Jina,
@@ -151,10 +151,11 @@ your own examples rather than quoting a number. Two tests without any checked ex
 | O*NET job titles | 10% | 88% | not measured |
 | 304 everyday skills to ESCO's 10,715 skills, default | 17% | 96% | 62% |
 | same, with the reranker | 17% | 96% | 73% |
-| same, with the local AI judge | 99% | 76% | 76% |
+| same, with the local AI judge | 0% (unsure until checked) | | 76% |
 
-"Right overall" counts every answer, confident or unsure. The judge picks best but
-labels almost everything confident, so its confidence needs checking on your examples.
+"Right overall" counts every answer, confident or unsure. The judge picks best, but it
+rated 99% of its answers high confidence while only 76% were right, so its answers
+stay unsure until your checked examples show which confidence levels to trust.
 
 **Can I use it without an agent?** Yes, the engine is a plain Python script:
 `python skills/mapper-builder/scripts/taxomap.py --help`.

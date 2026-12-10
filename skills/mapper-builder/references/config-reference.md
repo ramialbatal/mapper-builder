@@ -137,7 +137,7 @@ Blocks: `references/matching-strategies.md`.
 | `top_n` | `10` | Candidates shown to the judge |
 | `when` | `always` | `always`: judge every string not answered by an alias or exact match. `ambiguous`: only strings in the uncertain score band (needs `tune`) |
 | `guidance` | `null` | Domain rules in plain language, added to the judge's instructions |
-| `auto_accept` | `[high]` | Judge confidence levels accepted without review |
+| `auto_accept` | `null` | Judge confidence levels that are final answers. `null`: decided by `tune` on checked examples, and every judge answer is unsure until then. A list such as `[high]` is used as given |
 | `votes` | `1` | Ask this many times with different candidate orders; disagreement sends the row to review |
 | `shuffle` | `true` | Show candidates in a seeded random order |
 | `effort` | `low` | `anthropic` only: reasoning effort, for models that support the setting; `null` to omit |

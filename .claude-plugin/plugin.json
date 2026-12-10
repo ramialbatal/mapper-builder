@@ -1,6 +1,6 @@
 {
   "name": "mapper-builder",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Build mappers: an agent skill that turns messy text into the matching entry of your list (taxonomy, code list or your own categories), one text or a batch. Seven quick questions, local by default, no API key. Each mapper is saved as its own skill any agent can call.",
   "author": {
     "name": "ramialbatal",

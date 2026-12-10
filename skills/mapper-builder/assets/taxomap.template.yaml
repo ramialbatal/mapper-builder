@@ -54,7 +54,8 @@ judge:
   # provider: openai-compatible (any URL: online, Ollama, LM Studio, vLLM) | anthropic | agent
   top_n: 10                   # how many candidates the judge sees
   when: always                # always | ambiguous (ambiguous needs calibrated thresholds)
-  auto_accept: [high]         # judge confidence levels that are accepted without review
+  auto_accept: null           # null: `tune` checks the judge on examples and decides; until then
+                              # every judge answer is unsure. Or list levels by hand, e.g. [high]
   guidance: null              # domain rules for the judge, in plain language
 
 decision:

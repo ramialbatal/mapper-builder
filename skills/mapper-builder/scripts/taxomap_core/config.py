@@ -111,7 +111,7 @@ DEFAULTS: dict[str, Any] = {
         # votes > 1 asks again with a different order; disagreement sends the string to review.
         "votes": 1,
         "guidance": None,
-        "auto_accept": ["high"],
+        "auto_accept": None,  # null: decided by `tune` on checked examples; a list: your own choice
         "structured_output": "json_schema",  # json_schema | json_object | none
         "refusal_fallback": "auto",
         "concurrency": 4,
@@ -206,6 +206,7 @@ class Config:
             "min_margin": None,
             "stage": None,
             "setup": None,
+            "judge": None,
             "source": "none",
         }
         if self.calibration_path.is_file():
@@ -213,7 +214,7 @@ class Config:
                 stored = json.loads(self.calibration_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError as exc:
                 raise TaxomapError(f"{self.calibration_path} is not valid JSON: {exc}") from exc
-            for key in ("accept_threshold", "reject_threshold", "min_margin", "stage", "setup"):
+            for key in ("accept_threshold", "reject_threshold", "min_margin", "stage", "setup", "judge"):
                 merged[key] = stored.get(key)
             merged["source"] = "calibration.json"
         for key in ("accept_threshold", "reject_threshold", "min_margin"):
@@ -304,7 +305,7 @@ def validate(config: Config) -> None:
                             "e.g. '*Q4_K_M.gguf')")
         if data["judge"]["when"] not in {"always", "ambiguous"}:
             problems.append("judge.when must be 'always' or 'ambiguous'")
-        bad = set(data["judge"]["auto_accept"]) - {"high", "medium", "low"}
+        bad = set(data["judge"]["auto_accept"] or []) - {"high", "medium", "low"}
         if bad:
             problems.append(f"judge.auto_accept has unknown levels: {sorted(bad)}")
 

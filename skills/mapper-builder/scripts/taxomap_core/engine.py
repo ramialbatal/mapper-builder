@@ -152,6 +152,14 @@ def calibration_setup(config: Config, manifest: dict[str, Any], stages: dict[str
     }
 
 
+def judge_setup(config: Config, manifest: dict[str, Any], stages: dict[str, bool]) -> str:
+    """What the judge's answers depend on: its model and prompt, and the candidates it is shown."""
+    judge = config["judge"]
+    keys = ("provider", "model", "file", "model_path", "top_n", "guidance", "votes")
+    return stable_hash(json.dumps([[judge.get(k) for k in keys], calibration_setup(config, manifest, stages)],
+                                  sort_keys=True, default=str), length=12)
+
+
 def calibration_differences(stored: dict[str, Any] | None, current: dict[str, Any]) -> list[str]:
     """Names of the settings that changed since thresholds were tuned (empty when still valid)."""
     if not stored:
@@ -223,11 +231,33 @@ class Mapper:
             log("Warning: the thresholds in calibration.json are ignored because " + ", ".join(changed)
                 + " changed since they were tuned. Scores are not comparable across setups; "
                 "run `taxomap.py tune` again.")
+        self.judge_setup = judge_setup(config, self.manifest, self.stages)
+        self.judge_auto_accept, self.judge_calibrated = self._judge_trust(warn_stale)
         if self.stages["judge"] and config["judge"]["when"] == "ambiguous" and not self.calibrated:
             raise TaxomapError(
                 "judge.when is 'ambiguous' but there are no calibrated thresholds to say what "
                 "'ambiguous' means. Run `taxomap.py tune --gold <file>` first, or set judge.when: always."
             )
+
+    def _judge_trust(self, warn_stale: bool) -> tuple[set[str], bool]:
+        """Which judge confidence levels are final answers, and whether that rests on evidence.
+
+        A model's own confidence is not a measurement (small models call almost everything
+        `high`), so until `tune` has checked it on examples every judge answer stays unsure.
+        An explicit `judge.auto_accept` list is the user's own choice and is used as given.
+        """
+        explicit = self.config["judge"]["auto_accept"]
+        if explicit is not None:
+            return set(explicit), True
+        stored = self.thresholds.get("judge")
+        if not stored:
+            return set(), False
+        if stored.get("setup") != self.judge_setup:
+            if warn_stale and self.stages["judge"]:
+                log("Warning: the judge calibration in calibration.json is ignored because the judge or its "
+                    "candidates changed since it was tuned; run `taxomap.py tune` again.")
+            return set(), False
+        return set(stored.get("auto_accept") or []), True
 
     def _verify_index(self) -> None:
         built_with = self.manifest.get("embedding")
@@ -640,9 +670,14 @@ class Mapper:
                 result["confidence"] = verdict["confidence"]
                 result["relation"] = verdict["relation"]
                 chosen = verdict["concept_id"]
-                auto = verdict["confidence"] in set(self.config["judge"]["auto_accept"])
+                auto = verdict["confidence"] in self.judge_auto_accept
                 if "judge_votes_disagree" in result["flags"]:
                     auto = False
+                if not self.judge_calibrated:
+                    result["flags"].append("judge_uncalibrated")
+                    verdict = {**verdict, "rationale": (verdict["rationale"] or "").rstrip() + (
+                        " (Marked unsure: the judge's confidence has not been checked on examples yet; "
+                        "`taxomap.py tune` does that.)")}
                 if chosen is None:
                     if auto:
                         self._finish(result, "no_match", None, "judge", score, verdict["rationale"])

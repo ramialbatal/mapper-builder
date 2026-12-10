@@ -165,7 +165,9 @@ def test_local_judge_defaults_and_answers(monkeypatch, indexed):
     write_config(indexed, judge={"enabled": True, "provider": "llama-cpp", "top_n": 3})
     with load(indexed) as matcher:
         answer = matcher.match("team leadership skills")
-    assert answer["answered_by"] == "judge" and answer["status"] == "matched" and answer["reason"] == "Same thing."
+    # Not checked on examples yet: the judge's pick is a suggestion, not a final answer.
+    assert answer["answered_by"] == "judge" and answer["status"] == "unsure"
+    assert answer["reason"].startswith("Same thing.")
 
 
 def test_default_local_reranker(tmp_path):

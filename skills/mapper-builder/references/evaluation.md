@@ -144,7 +144,8 @@ taxonomy text or a better embedding model fixes.
 | `missed_as_none` | Predicted NONE, gold has a concept |
 
 **Judge confidence vs. reality** (when the judge is on): whether `high` really is
-more accurate than `medium`. This decides `judge.auto_accept`.
+more accurate than `medium`. `tune` makes the same check and keeps only the levels
+that reach the target (stored in `calibration.json`; `judge.auto_accept` overrides it).
 
 **errors.csv** lists every wrong row with the expected and predicted concept, the
 error type, whether the expected concept was retrieved at all, and the rationale.
@@ -186,8 +187,9 @@ When the user skips the examples (question 5), nothing tells the engine which sc
 mean "right", so it estimates (`decision.without_examples: estimate`, the default):
 
 - Remembered answers and exact names are accepted as always.
-- A judge's `high`-confidence answers are accepted (`judge.auto_accept`); its other
-  answers are unsure.
+- A judge's answers are all unsure, its pick being the best guess: its own confidence
+  has not been checked (`judge_uncalibrated`). On 304 ESCO skills the default local
+  judge called 99% of its answers `high`, and 76% of those were right.
 - Otherwise a match is accepted only when embedding search, keyword search and, if
   on, the reranker all rank the same entry first, **and** its embedding similarity
   leads the next entry by at least `decision.estimate_min_gap`. Such rows carry the
@@ -286,9 +288,14 @@ Things to tell the user:
   model, its settings, the metric, keyword fusion or the reranker. The engine
   notices: it ignores the stored thresholds, says so on every run, and `status`
   flags them as out of date. Run `tune` again.
-- **With the judge on `always`,** judged rows are decided by the judge's confidence,
-  not by these thresholds. The thresholds then matter for `judge.when: ambiguous`
-  and for rows where the judge failed.
+- **With the judge on `always`,** judged rows are decided by the judge's confidence
+  levels that `tune` found reliable, not by these thresholds. The thresholds then
+  matter for `judge.when: ambiguous` and for rows where the judge failed. `tune` runs
+  the judge on every example (whatever `when` says) and picks the levels from `high`
+  down while the share of right answers stays at the target, with at least 10 answers
+  behind them. The check belongs to one judge setup: changing its model, prompt
+  guidance, `top_n`, votes or the search before it makes it unsure again. `tune
+  --no-judge` skips this part.
 - **Verify on fresh data.** The strongest check is an audit of the next real run
   (next section): if more auto-accepted rows are wrong than the target allows, add
   the audited rows to the gold set and tune again.

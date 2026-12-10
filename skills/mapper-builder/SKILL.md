@@ -4,7 +4,7 @@ description: Builds a mapper, a small reusable skill that takes any text and ret
 license: MIT
 compatibility: Requires Python 3.9+ and a shell (the default local models need 3.10+). Core dependencies are numpy and pyyaml (resolved automatically with uv, or pip install). Network access is needed only for the one-time download of local models, for online models, vector databases or taxonomy URLs.
 metadata:
-  version: "0.3.3"
+  version: "0.4.0"
 ---
 
 # Mapper Builder
@@ -30,7 +30,7 @@ come first, so most texts never reach the slow ones.
 | Exact name | The text equals an entry's name or synonym | instant | on |
 | Search | Embedding search (meaning) fused with keyword search (words) | milliseconds | on, local model |
 | Reranker | Reads the text and each top candidate together, re-orders them | about 0.1 to 1.5 s per text locally on a CPU; faster online or on a GPU | off; local model when on |
-| AI judge | Picks one candidate or "none of these", with a one-line reason | a few seconds per text locally on a CPU, about 1 s online | off; local model when on |
+| AI judge | Picks one candidate or "none of these", with a one-line reason | 15 to 30 s per text locally on a CPU, about 1 s online | off; local model when on |
 | Decision | `matched`, unsure (`review`) or `no_match` | | always |
 
 The deliverable is one self-contained folder, written in step 7:
@@ -244,8 +244,13 @@ entry fits. Then measure and set the bar chosen in question 7:
 "$TAXOMAP" tune -c taxomap --gold taxomap/gold.csv --target-precision 0.95
 ```
 
+With a judge on, `tune` also runs the judge on every example and checks how often each
+of its confidence levels (high, medium, low) is right. Only levels that reach the bar
+become final answers; until then every judge answer is unsure. This takes as long as
+judging the examples (answers are cached, so later runs reuse them).
+
 Report in plain words: how often the right entry comes first, how often it is in the
-shortlist, and how many texts will be accepted automatically at the chosen bar. Quote
+shortlist, and how many texts will be labelled confident at the chosen bar. Quote
 the out-of-sample figure `tune` prints, with how many examples it rests on.
 `references/evaluation.md` explains every number and what to do when they are poor.
 If you helped fill in the examples, say that the figures measure agreement with you,
@@ -253,7 +258,9 @@ not proven accuracy.
 
 **If question 5 is skipped:** nothing is measured, so confidence is estimated:
 
-- With a judge, its confident answers are accepted, the rest are unsure.
+- With a judge, every judge answer is unsure, with its pick as the best guess: a model's
+  own confidence is not a measurement (small local models call nearly everything
+  "high"). Checking examples (question 5) is what lets its answers become final.
 - Without a judge, a match is accepted only when embedding search, keyword search and
   the reranker (if on) all rank the same entry first with a clear lead over the next
   one (flag `estimated`). The lead was measured for the default models only; with

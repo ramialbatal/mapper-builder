@@ -509,8 +509,10 @@ def cmd_eval(args: argparse.Namespace) -> None:
 
 
 def cmd_tune(args: argparse.Namespace) -> None:
+    import copy
+
     from taxomap_core.engine import Mapper
-    from taxomap_core.evaluate import tune
+    from taxomap_core.evaluate import tune, tune_judge
 
     config = _config(args)
     overrides = _stage_overrides(args)
@@ -548,6 +550,28 @@ def cmd_tune(args: argparse.Namespace) -> None:
             f"{stats['share_truly_wrong']:.0%} of them truly had no correct top candidate"
         )
     lines += [f"- {note}" for note in calibration["notes"]]
+    if config["judge"]["enabled"] and not args.no_judge:
+        # The judge runs on every example here (whatever judge.when says), so its confidence
+        # levels can be compared with the right answers. Its answers are cached for later runs.
+        judged_config = copy.deepcopy(config)
+        judged_config.data["judge"]["when"] = "always"
+        judged_config.data["judge"]["auto_accept"] = None
+        overrides.pop("judge", None)
+        log("Running the judge on every example to check how often each confidence level is right ...")
+        judge_mapper = Mapper(judged_config, overrides, warn_stale=False, use_aliases=False)
+        judged = tune_judge(judge_mapper, gold, args.target_precision)
+        judge_mapper.close()
+        calibration["judge"] = judged
+        lines += ["", f"Judge, checked on {judged['calibrated_on']} answers:"]
+        lines += [f"- {level}: {s['correct']} of {s['n']} right ({s['precision']:.0%})"
+                  for level, s in judged["levels"].items()]
+        if judged["auto_accept"]:
+            lines.append(f"- trusted as final: {', '.join(judged['auto_accept'])} ({judged['precision']:.1%} right, "
+                         f"95% CI low {judged['precision_ci95_low']:.1%}); other answers stay unsure")
+        lines += [f"- {note}" for note in judged["notes"]]
+        if config["judge"]["auto_accept"] is not None:
+            lines.append(f"- judge.auto_accept is set in taxomap.yaml ({config['judge']['auto_accept']}), which "
+                         "overrides this; remove it to use the measured levels")
     if args.dry_run:
         lines.append("\n(dry run: calibration.json not written)")
     else:
@@ -811,6 +835,27 @@ def cmd_status(args: argparse.Namespace) -> None:
             check("thresholds", True, f"accept >= {thresholds['accept_threshold']}, margin >= {thresholds['min_margin']}, "
                   f"reject < {thresholds['reject_threshold']} (from {thresholds['source']})")
 
+    if config["judge"]["enabled"]:
+        explicit = config["judge"]["auto_accept"]
+        stored = thresholds.get("judge")
+        fresh = False
+        if explicit is None and stored and manifest is not None:
+            from taxomap_core.engine import judge_setup
+
+            stages = {"hybrid": config["retrieval"]["hybrid"]["enabled"], "rerank": config["rerank"]["enabled"],
+                      "judge": True}
+            fresh = stored.get("setup") == judge_setup(config, manifest, stages)
+        if explicit is not None:
+            check("judge confidence", True, f"answers rated {', '.join(explicit) or 'nothing'} are final "
+                                            "(set by hand in judge.auto_accept)")
+        elif fresh:
+            check("judge confidence", True, f"checked on examples; final when rated "
+                                            f"{', '.join(stored.get('auto_accept') or []) or 'nothing (all stay unsure)'}")
+        else:
+            check("judge confidence", False, "not checked on examples yet, so every judge answer is marked unsure "
+                                             "(run `taxomap.py tune`)" + (" again: the judge or its candidates "
+                                                                          "changed" if stored else ""))
+
     alias_path = config.path(config["retrieval"]["aliases"]) if config["retrieval"]["aliases"] else None
     if alias_path and alias_path.is_file():
         from taxomap_core.lexical import Aliases
@@ -989,6 +1034,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="show thresholds without saving them")
     p.add_argument("--no-hybrid", action="store_true")
     p.add_argument("--no-rerank", action="store_true")
+    p.add_argument("--no-judge", action="store_true",
+                   help="calibrate the score thresholds only, without running the judge")
 
     p = add("learn", cmd_learn, "Add reviewed decisions to the aliases file.")
     p.add_argument("--reviewed", required=True, help="a review_queue.csv with the correct_id column filled in")

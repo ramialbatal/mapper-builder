@@ -111,8 +111,10 @@ def test_rerank_api_shapes(mock_api, monkeypatch, provider, path):
 
 
 def judge_project(indexed, mock_api, **judge):
+    # auto_accept is set by hand here so the tests below check the judge's mechanics;
+    # the default (unsure until tuned) has its own tests.
     settings = {"enabled": True, "provider": "openai-compatible", "model": "judge-model",
-                "base_url": mock_api.url + "/v1", "top_n": 5, "concurrency": 2}
+                "base_url": mock_api.url + "/v1", "top_n": 5, "concurrency": 2, "auto_accept": ["high"]}
     settings.update(judge)
     write_config(indexed, judge=settings)
     return Mapper(load_config(indexed))
@@ -172,7 +174,7 @@ def test_judge_only_ambiguous_when_calibrated(indexed, mock_api):
 
 
 def test_agent_judge_file_handoff(indexed, tmp_path):
-    write_config(indexed, judge={"enabled": True, "provider": "agent", "top_n": 4})
+    write_config(indexed, judge={"enabled": True, "provider": "agent", "top_n": 4, "auto_accept": ["high"]})
     run_dir = tmp_path / "run"
     first = Mapper(load_config(indexed)).map([Query("writing user manuals"), Query("forklift driving")], run_dir)
     assert all("judge_pending" in r["flags"] and r["decision"] == "review" for r in first)
@@ -251,7 +253,7 @@ def test_status_does_not_ask_for_thresholds_when_the_judge_decides(indexed, mock
 
 
 def test_agent_judge_answers_are_remembered_across_run_folders(indexed, tmp_path):
-    write_config(indexed, judge={"enabled": True, "provider": "agent", "top_n": 4})
+    write_config(indexed, judge={"enabled": True, "provider": "agent", "top_n": 4, "auto_accept": ["high"]})
     first_dir, second_dir = tmp_path / "run1", tmp_path / "run2"
     queries = [Query("writing user manuals"), Query("forklift driving")]
     Mapper(load_config(indexed)).map(queries, first_dir)
