@@ -66,6 +66,7 @@ def test_other_models_use_the_plain_endpoint(mock_api, monkeypatch):
 
 def test_pipeline_with_claude_judge(indexed, mock_api, monkeypatch):
     monkeypatch.setenv("TEST_ANTHROPIC_KEY", "sk-ant-test")
-    write_config(indexed, judge={"enabled": True, **judge_cfg(mock_api)})
+    # auto_accept set by hand: this checks the Claude judge's mechanics, not the untuned default.
+    write_config(indexed, judge={"enabled": True, "auto_accept": ["high"], **judge_cfg(mock_api)})
     result = Mapper(load_config(indexed)).map([Query("writing manuals for users")])[0]
     assert (result["decision"], result["stage"], result["concept_id"]) == ("matched", "judge", "D.2")
