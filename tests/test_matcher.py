@@ -64,7 +64,7 @@ def test_export_skill_writes_a_usable_skill(indexed, tmp_path, capsys):
     assert info["name"] == "map-to-example-skills"
     skill = skills / "map-to-example-skills"
     text = (skill / "SKILL.md").read_text()
-    assert text.startswith("---\nname: map-to-example-skills\ndescription: Maps texts to Example skills")
+    assert text.startswith('---\nname: map-to-example-skills\ndescription: "Maps texts to Example skills')
     assert str(indexed.resolve()) not in text and "-c mapper" in text and "not measured yet" in text
     assert (skill / "mapper" / "taxomap.yaml").is_file() and (skill / "mapper" / "index").is_dir()
     assert not (skill / "mapper" / "runs").exists()

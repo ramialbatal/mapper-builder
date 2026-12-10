@@ -45,7 +45,7 @@ labeled file is fine.
 taxomap.py sample -c <project> --input <strings-file> --column <col> -n 60
 ```
 
-`sample` runs the current pipeline over the input and picks strings spread across
+`sample` runs the search (reranker and judge off) over the input and picks strings spread across
 the whole score range (confident, borderline and poor matches), so the set is not
 dominated by easy cases. It writes `gold_draft.csv` with the top candidates next to
 each string and an empty `expected_id` column. Only a few exact matches are included,
@@ -152,15 +152,16 @@ error type, whether the expected concept was retrieved at all, and the rationale
 Read at least twenty of them with the user before changing anything. Patterns in the
 errors are worth more than the summary numbers.
 
-**rows.csv** lists every gold row, right or wrong, with its top candidate, score,
-margin, decision and outcome. Use it to see where a threshold would cut, to compare
+**rows.csv** lists every gold row, right or wrong, with the answer it got
+(`predicted_id`, `predicted_label`), score, margin, decision and whether it was right
+(`correct`). Use it to see where a threshold would cut, to compare
 two runs row by row, or to chart the scores of correct against wrong answers.
 
 **Scores and margins.** `score` belongs to the top candidate and `margin` is its lead
 over the best other candidate, both from the last scoring stage. With keyword fusion
 on, candidates are ordered by the fused ranking, so the first candidate can have a
 lower similarity than the second and the margin is then negative. Such rows are
-where spelling and meaning disagree; they are rarely safe to auto-accept, and `tune`
+where spelling and meaning disagree; they are rarely safe to call confident, and `tune`
 takes the margin into account for that reason.
 
 ## Error playbook
@@ -186,11 +187,11 @@ it impossible to know what helped.
 When the user skips the examples (question 3), nothing tells the engine which scores
 mean "right", so it estimates (`decision.without_examples: estimate`, the default):
 
-- Remembered answers and exact names are accepted as always.
+- Remembered answers and exact names are confident as always.
 - A judge's answers are all unsure, its pick being the best guess: its own confidence
-  has not been checked (`judge_uncalibrated`). On 304 ESCO skills the default local
-  judge called 99% of its answers `high`, and 76% of those were right.
-- Otherwise a match is accepted only when embedding search, keyword search and, if
+  has not been checked (`judge_uncalibrated`). On 304 texts mapped to ESCO's 10,715
+  skills the default local judge called 99% of its answers `high`, and 76% of those were right.
+- Otherwise a match is confident only when embedding search, keyword search and, if
   on, the reranker all rank the same entry first, **and** its embedding similarity
   leads the next entry by at least `decision.estimate_min_gap`. Such rows carry the
   flag `estimated` (`estimated: true` in `match`).
@@ -198,23 +199,23 @@ mean "right", so it estimates (`decision.without_examples: estimate`, the defaul
   `decision.unsure: discard`.
 
 The lead is model-specific, so it is set only for the default embedding model
-(`BAAI/bge-small-en-v1.5`: 0.08). With any other model nothing beyond exact names and
-the judge is accepted until examples are checked, unless you set
+(`BAAI/bge-small-en-v1.5`: 0.08). With any other model nothing beyond exact names
+is confident until examples are checked, unless you set
 `decision.estimate_min_gap` yourself (and then say it is a guess).
 
 How it was chosen: 500 alternate job titles from O*NET 30.1 (CC BY 4.0), mapped to
 its 1,016 occupations described by title and description, with the default model.
 That is a hard test: the right occupation came first for only 30% of titles.
 
-| Rule | Share accepted | Of those, right |
+| Rule | Share confident | Of those, right |
 |---|---|---|
 | Methods agree, any lead | 37% | 55% |
 | Methods agree, lead at least 0.04 | 20% | 76% |
 | Methods agree, lead at least 0.08 (the default) | 10% | 88% |
 | Top similarity at least 0.90, no agreement needed | 4% | 95% |
 
-With the default reranker on, the agreement-plus-lead rule accepted 9% at 93%. On
-25 product titles against Google's product taxonomy it accepted 2, both right. So
+With the default reranker on, the agreement-plus-lead rule marked 9% confident, 93% of
+them right. On 25 product titles against Google's product taxonomy it marked 2, both right. So
 without examples, expect a small share of confident matches that are right most of
 the time, not a measured 95%. Say exactly that, and offer question 3 when the share
 or the stakes matter. Never quote these figures as the accuracy of the user's run.
@@ -248,9 +249,10 @@ taxomap.py tune -c <project> --gold <project>/gold.csv --target-precision 0.95
 What it does, on the scores of the last scoring stage (the reranker if enabled,
 otherwise similarity):
 
-1. **Accept threshold.** Finds the lowest score such that gold examples scoring at or
-   above it are correct at least `--target-precision` of the time, so that as many
-   rows as possible are automated at that precision. It may also set a minimum
+1. **Accept threshold** (the score from which an answer is confident). Finds the lowest
+   score such that gold examples scoring at or above it are correct at least
+   `--target-precision` of the time, so that as many rows as possible are confident at
+   that precision. It may also set a minimum
    margin (gap between the first and second candidate) when that buys more coverage.
 2. **Reject threshold.** If the gold set has NONE or wrong-top examples at low
    scores, finds a score below which the top candidate is wrong at least
@@ -258,8 +260,8 @@ otherwise similarity):
 3. Everything between the two goes to `review`.
 
 It prints the thresholds, how many rows they automate, the precision observed and
-its confidence bound, and saves `calibration.json` in the project folder. `map` and
-`eval` use it from then on. Explicit values under `decision:` in `taxomap.yaml` take
+its confidence bound, and saves `calibration.json` in the project folder. `map`,
+`match` and `eval` use it from then on. Explicit values under `decision:` in `taxomap.yaml` take
 precedence over the file. `--dry-run` shows the result without saving.
 
 **Which precision to quote.** `tune` prints two.
@@ -270,19 +272,19 @@ precedence over the file. `--dry-run` shows the result without saving.
 - The second, the *out-of-sample check*, repeats the choice with each example held
   out in turn (leave-one-out; ten folds above 300 examples) and counts how the
   held-out examples fared. This is the figure to quote, with its lower bound and the
-  number of accepted examples it rests on.
+  number of confident examples it rests on.
 
 When the two differ a lot, or the out-of-sample figure is below the target, the gold
 set is too small for that target: `tune` says so. Label more, or lower the target.
 Exact matches are not part of either figure (they have no score); `eval` reports the
-precision of everything that is auto-accepted, exact matches included.
+precision of all confident answers, exact matches included.
 
 Things to tell the user:
 
 - **The target is a business decision.** A 0.99 target automates fewer rows than
   0.90. Show both by running with `--dry-run` at two targets.
 - **Thresholds are provisional on small gold sets.** `tune` needs at least ten scored
-  examples and warns below a few hundred. The observed precision on 20 accepted rows
+  examples and marks the result provisional below 50. The observed precision on 20 confident rows
   can be 100% while the true value is 85%: that is what the confidence bound shows.
 - **Thresholds belong to one setup.** They are invalid after changing the embedding
   model, its settings, the metric, keyword fusion or the reranker. The engine
@@ -290,18 +292,21 @@ Things to tell the user:
   flags them as out of date. Run `tune` again.
 - **With the judge on `always`,** judged rows are decided by the judge's confidence
   levels that `tune` found reliable, not by these thresholds. The thresholds then
-  matter for `judge.when: ambiguous` and for rows where the judge failed. `tune` runs
-  the judge on every example (whatever `when` says) and picks the levels from `high`
-  down while the share of right answers stays at the target, with at least 10 answers
-  behind them. The check belongs to one judge setup: changing its model, prompt
-  guidance, `top_n`, votes or the search before it makes it unsure again. `tune
-  --no-judge` skips this part.
+  matter only for `judge.when: ambiguous`; a row where the judge failed goes to
+  review. `tune` runs the judge on the examples it would see in a real run (all of
+  them, or with `when: ambiguous` only those the new thresholds leave unsure) and
+  picks the levels from `high` down while the share of right answers stays at the
+  target, with at least 10 answers behind them. The check belongs to one judge setup:
+  changing its model, prompt guidance, `top_n`, votes or the search before it makes
+  it unsure again. `tune --no-judge` skips this part and keeps an earlier check that
+  still applies. A judge set to `agent` answers by hand, so `tune` cannot check it:
+  its answers stay unsure unless `judge.auto_accept` lists the levels to trust.
 - **Verify on fresh data.** The strongest check is an audit of the next real run
-  (next section): if more auto-accepted rows are wrong than the target allows, add
+  (next section): if more confident rows are wrong than the target allows, add
   the audited rows to the gold set and tune again.
 - **No labels, no thresholds.** With fewer than ten labeled examples there is nothing
-  to calibrate on. Run without thresholds: exact matches are accepted, everything
-  else goes to review with a suggestion (or to a judge). Do not type a cut-off into
+  to calibrate on. The engine then estimates (see
+  [Without checked examples](#without-checked-examples)). Do not type a cut-off into
   `decision:` because it "looks reasonable": that is the 0.8 folklore this workflow
   exists to replace.
 
@@ -316,9 +321,12 @@ taxomap.py audit --run-dir <run> -n 60                 # writes <run>/audit_matc
 taxomap.py audit --scored <run>/audit_matched.csv
 ```
 
-The first command draws automatic matches at random (rows answered from the aliases
-file are left out, a person already decided those). The second prints the share that
-was right with its 95% interval, per stage when several stages answered. Sixty rows
+The first command draws `-n` confident rows at random (rows answered from the aliases
+file are left out, a person already decided those). A text drawn several times is
+listed once, and `sampled_rows` says how often, so frequent texts weigh as much as
+they do in the run. The second prints the share that was right with its 95% interval,
+per stage when several stages answered. Drawing again into a file that already holds
+verdicts needs `--force`. Sixty rows
 give an interval of roughly ±8 points around 90%; 200 rows about ±4.
 
 - The reviewer should judge the row, not the rationale: a fluent explanation makes a

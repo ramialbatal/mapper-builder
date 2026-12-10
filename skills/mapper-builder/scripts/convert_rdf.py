@@ -123,12 +123,15 @@ def main(argv: list[str] | None = None) -> int:
         for subject in graph.subjects(rdflib.URIRef(prop), None):
             if isinstance(subject, rdflib.URIRef):
                 subjects.add(subject)
+    # A vocabulary may type its concepts with its own subclass of skos:Concept (ESCO: esco:Skill).
+    concept_classes = set(graph.transitive_subjects(rdflib.URIRef(RDFS + "subClassOf"), rdflib.URIRef(SKOS + "Concept")))
     typed = set()
-    for kind in (SKOS + "Concept", OWL + "Class"):
-        typed.update(graph.subjects(rdflib.URIRef(RDF + "type"), rdflib.URIRef(kind)))
+    for kind in concept_classes | {rdflib.URIRef(OWL + "Class")}:
+        typed.update(graph.subjects(rdflib.URIRef(RDF + "type"), kind))
     if typed:
         # Skip labelled things that are not concepts (properties, schemes, the ontology itself).
         subjects &= typed
+    subjects -= concept_classes
     if args.scheme:
         in_scheme = set(graph.subjects(rdflib.URIRef(SKOS + "inScheme"), rdflib.URIRef(args.scheme)))
         subjects &= in_scheme
@@ -145,18 +148,16 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     synonym_properties = SYNONYM_PROPERTIES + (LOOSE_SYNONYM_PROPERTIES if args.all_synonyms else [])
+    labels = {subject: first(subject, LABEL_PROPERTIES) for subject in subjects - deprecated}
+    no_label = sum(1 for label in labels.values() if not label)  # labelled only in other languages
+    labels = {subject: label for subject, label in labels.items() if label}
     records = []
-    no_label = multi_parent = 0
-    for subject in sorted(subjects - deprecated, key=str):
-        label = first(subject, LABEL_PROPERTIES)
-        if not label:
-            no_label += 1  # labelled only in other languages
-            continue
+    multi_parent = 0
+    for subject, label in sorted(labels.items(), key=lambda item: str(item[0])):
         found = chain(*(graph.objects(subject, rdflib.URIRef(prop)) for prop in PARENT_PROPERTIES),
                       graph.subjects(rdflib.URIRef(SKOS + "narrower"), subject))
-        parents = {value for value in found if isinstance(value, rdflib.URIRef) and value in subjects
-                   and value not in deprecated and value != subject}
-        ordered = sorted(parents, key=str)
+        # Only a concept that is written out can be a parent.
+        ordered = sorted({value for value in found if value in labels and value != subject}, key=str)
         if len(ordered) > 1:
             multi_parent += 1
         parent = ordered[0] if ordered else None
@@ -182,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         for record in records:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    with_notation = sum(1 for r in records if r["notation"])
+    notations = [r["notation"] for r in records if r["notation"]]
+    with_notation = len(notations)
     summary = {
         "output": str(output),
         "concepts": len(records),
@@ -200,9 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             f"{multi_parent} concepts have several parents; the first one (by URI) was kept, because the "
             "mapping engine models one parent per concept. This only affects the displayed path."
         )
-    if with_notation == len(records):
+    if with_notation == len(records) == len(set(notations)):
         summary["notes"].append(
-            "Every concept has a skos:notation: ingest with --id-col notation --parent-col parent_notation "
+            "Every concept has its own skos:notation: ingest with --id-col notation --parent-col parent_notation "
             "to use the official codes as ids."
         )
     if no_label:

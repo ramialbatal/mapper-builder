@@ -144,7 +144,7 @@ the judge chooses from `judge.top_n`. Suggest by taxonomy size and the kind of t
 
 | Situation | `top_k` | reranker | judge |
 |---|---|---|---|
-| Fewer than about 50 entries | all | all | all |
+| Fewer than about 50 entries | 50 | number of entries | number of entries |
 | Up to a few thousand entries, distinct names | 50 | 25 | 10 |
 | Tens of thousands of entries, or many similar entries | 100 | 50 | 15 to 20 |
 | Short or ambiguous texts, or a weak embedding model | 100 | 50 | 20 to 30 |
@@ -157,7 +157,7 @@ set it from this table.
 ## 3. Checked examples
 
 Yes: `sample -n 50`, the user corrects `gold_draft.csv`, save as `gold.csv`, then `eval`
-and `tune` (SKILL.md step 4). Fifty examples give a rough figure; 150 to 300 a reliable
+and `tune` (SKILL.md step 4). Fifty examples give a rough figure; 300 or more a reliable
 one. With a judge, `tune` also checks the judge's confidence on them; until then its
 answers are unsure. Skip: nothing to run; the summary says confidence is estimated.
 

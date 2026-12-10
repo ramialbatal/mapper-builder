@@ -17,7 +17,7 @@ def test_load_gold_handles_none_alternatives_and_blanks(tmp_path):
     path.write_text("text,expected_id\na,X1\nb,NONE\nc,X1|X2\nd,\n,X3\n", encoding="utf-8")
     gold = load_gold(path)
     assert [g["expected"] for g in gold] == [{"X1"}, set(), {"X1", "X2"}]
-    with pytest.raises(TaxomapError, match="needs columns"):
+    with pytest.raises(TaxomapError, match="no column named 'text' or 'expected_id'"):
         load_gold(EXAMPLE / "inputs.csv")
 
 
@@ -65,7 +65,7 @@ def test_calibration_is_dropped_when_the_setup_changes(indexed, capsys):
     write_config(indexed, retrieval={"hybrid": {"enabled": False}})
     capsys.readouterr()
     assert run("status", "-c", str(indexed)) == 0
-    assert "calibration.json is out of date (keyword fusion changed" in capsys.readouterr().out
+    assert "calibration.json is out of date (keyword fusion changed since" in capsys.readouterr().out
 
     # A different embedding setup invalidates them as well, once the index is rebuilt.
     write_config(indexed, embedding={"provider": "hashing", "dimensions": 512})
@@ -87,7 +87,8 @@ def test_status_reports_aliases_that_point_nowhere(indexed, capsys):
     (indexed / "aliases.csv").write_text("text,concept_id,note\npy,A.1,ok\nold thing,Z.9,gone\n", encoding="utf-8")
     assert run("status", "-c", str(indexed)) == 0
     out = capsys.readouterr().out
-    assert "[!!] aliases: 2 confirmed mappings in aliases.csv, but 1 concept ids are not in the taxonomy (e.g. Z.9)" in out
+    assert ("[!!] aliases: 1 remembered answers in aliases.csv; lines pointing at 1 ids that are not in the "
+            "taxonomy are ignored (e.g. Z.9)") in out
 
 
 def test_tune_needs_enough_examples(indexed, tmp_path):

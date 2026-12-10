@@ -4,6 +4,54 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.6.0
+
+A full code review: bugs fixed, duplicated code removed, and the test suite extended to
+corner cases and unusual flows. Nothing changes in how a mapper is built or called.
+
+### Fixed
+
+- Exported `SKILL.md` files always have valid frontmatter (the description is quoted
+  and checked against the 1,024 character limit).
+- `tune` no longer stops with an error when the judge is `agent`, keeps an earlier
+  judge check that still applies when run with `--no-judge`, and with
+  `judge.when: ambiguous` checks the judge on the rows it will really see.
+- A calibration in which no score reaches the target is still a calibration: nothing
+  is estimated on top of it, and its no-match score is applied.
+- A judge check survives moving or exporting the project (it no longer depends on the
+  folder of a local model file).
+- Text matching: `C`, `C++` and `C#` are different names; Japanese, Thai and Indic
+  marks are kept; singular and plural fold to the same word (movie/movies, bus/buses).
+- Several entries with the same name are all shown to the reranker and the judge, the
+  most similar first, instead of being cut at the shortlist size.
+- `learn` and `audit` read an id that happens to be `ok`, `1` or `NA` as an id, and an
+  empty cell in the aliases file is no longer a "no match" decision.
+- One request the judge's provider rejects no longer stops a whole run; answers cut
+  off at the token limit are reported as such; redirects are refused instead of
+  forwarding the API key; a reranker reply that misses a score is an error.
+- Search returns the best row of each entry even when one entry has dozens of
+  synonyms; database stores ask again until they have enough distinct entries.
+- Files: UTF-16 and Windows-1252 CSVs, old Mac line endings, blank lines before the
+  header, empty pandas cells, numeric ids read as `12.0`.
+- Exports work with a vector database (the index record is always copied), keep
+  folder names out of `calibration.json`, and are readable by other users.
+- `sample` and `audit` refuse to overwrite a file that already holds a person's
+  answers unless `--force` is given. A mistyped column name is an error everywhere.
+- The cache is skipped, with a warning, when its folder cannot be written.
+
+### Changed
+
+- `rows.csv` of `eval` names its columns `predicted_id`, `predicted_label` and
+  `correct`; `mappings.csv` gains `suggested_path`.
+- The SSSOM file starts with the column `subject_type`.
+- `tune` no longer takes `--no-hybrid` and `--no-rerank`: it measures the project as
+  configured, which is what the saved calibration is for.
+- Words read as "no entry" are `NONE`, `null`, `n/a`, `no_match`, `no match` and `-`;
+  words read as "the suggestion is right" are `ok`, `y`, `yes`, `correct` and `true`.
+- A judge check made with an earlier version has to be repeated once (`tune`), because
+  what it depends on is now recorded more precisely. Score thresholds stay valid.
+- User-facing texts say confident and unsure instead of accepted.
+
 ## 0.5.0
 
 The skill now starts from the user's data, not from a mapping request.

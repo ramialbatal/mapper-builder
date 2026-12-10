@@ -69,12 +69,14 @@ def test_export_copies_only_what_matching_needs(indexed, tmp_path_factory):
     (indexed / ".git" / "config").write_text("[core]\n")
     (indexed / "runs" / "x").mkdir(parents=True)
     (indexed / "aliases.csv").write_text("text,concept_id\npy,A.1\n")
-    (indexed / "calibration.json").write_text("{}")
+    (indexed / "calibration.json").write_text('{"gold_file": "/home/someone/checked/gold.csv"}')
     skills = tmp_path_factory.mktemp("skills")
     assert export(indexed, skills) == 0
     mapper = skills / "codes" / "mapper"
     assert sorted(p.name for p in mapper.iterdir()) == [
         "aliases.csv", "calibration.json", "index", "taxomap.yaml", "taxonomy.jsonl"]
+    assert sorted(p.name for p in (mapper / "index").iterdir()) == ["manifest.json", "rows.jsonl", "vectors.npy"]
+    assert json.loads((mapper / "calibration.json").read_text()) == {"gold_file": "gold.csv"}  # no folder names
     # gold.csv and inputs.csv from the fixture hold the user's texts: never copied
     assert not list(mapper.rglob("gold*")) and not list(mapper.rglob("inputs*"))
 

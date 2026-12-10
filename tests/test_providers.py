@@ -283,7 +283,7 @@ def test_agent_judge_answers_are_remembered_across_run_folders(indexed, tmp_path
 
 def test_fastembed_provider_runs_a_real_local_model(tmp_path):
     pytest.importorskip("fastembed")
-    with pytest.raises(TaxomapError, match="fastembed does not provide the model 'no/such-model'"):
+    with pytest.raises(TaxomapError, match="fastembed does not provide the embedding model 'no/such-model'"):
         make_embedder({"provider": "fastembed", "model": "no/such-model"})
     try:  # only the model download may fail (no network); anything after it is a real failure
         embedder = make_embedder({"provider": "fastembed", "model": "BAAI/bge-small-en-v1.5", "normalize": True})

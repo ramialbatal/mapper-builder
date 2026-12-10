@@ -58,10 +58,11 @@ class Matcher:
 
     def match_many(self, texts: list[str], contexts: list[str | None] | None = None) -> list[dict[str, Any]]:
         """Map many texts in one pass (faster than calling match() in a loop)."""
-        contexts = contexts or [None] * len(texts)
+        if contexts is None:
+            contexts = [None] * len(texts)
         if len(contexts) != len(texts):
             raise TaxomapError("match_many: texts and contexts must have the same length.")
-        results = self._mapper.map([Query("" if t is None else str(t), c) for t, c in zip(texts, contexts)])
+        results = self._mapper.map([Query(text, context) for text, context in zip(texts, contexts)])
         return [self._answer(result) for result in results]
 
     def _answer(self, result: dict[str, Any]) -> dict[str, Any]:

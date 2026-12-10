@@ -1,6 +1,6 @@
 # Taxonomy preparation
 
-Read this in steps 1 and 2 when the taxonomy is not a plain table, when the user
+Read this in step 1 when the taxonomy is not a plain table, when the user
 names a public standard, or when the ingest profile shows a thin taxonomy.
 
 ## Contents

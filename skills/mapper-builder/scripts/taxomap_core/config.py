@@ -12,10 +12,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .sssom import check_settings
 from .util import TaxomapError, load_dotenv, require
 
 CONFIG_NAME = "taxomap.yaml"
 CALIBRATION_NAME = "calibration.json"
+THRESHOLD_KEYS = ("accept_threshold", "reject_threshold", "min_margin")
 
 DEFAULTS: dict[str, Any] = {
     "version": 1,
@@ -164,8 +166,12 @@ def _merge(base: dict[str, Any], override: dict[str, Any], trail: str = "") -> d
                 "references/config-reference.md."
             )
         # Free-form dicts (extra_body, options, ...) are replaced, not merged.
-        if isinstance(base[key], dict) and base[key] and isinstance(value, dict):
-            out[key] = _merge(base[key], value, where)
+        if isinstance(base[key], dict):
+            if value is None:
+                continue  # "section:" with nothing under it keeps the defaults
+            if not isinstance(value, dict):
+                raise TaxomapError(f"Config key '{where}' must hold `key: value` lines, not {value!r}.")
+            out[key] = _merge(base[key], value, where) if base[key] else value
         else:
             out[key] = value
     return out
@@ -198,31 +204,17 @@ class Config:
     def calibration_path(self) -> Path:
         return self.root / CALIBRATION_NAME
 
-    def thresholds(self) -> dict[str, Any]:
-        """Decision thresholds: explicit config values win over calibration.json."""
-        merged: dict[str, Any] = {
-            "accept_threshold": None,
-            "reject_threshold": None,
-            "min_margin": None,
-            "stage": None,
-            "setup": None,
-            "judge": None,
-            "source": "none",
-        }
-        if self.calibration_path.is_file():
-            try:
-                stored = json.loads(self.calibration_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError as exc:
-                raise TaxomapError(f"{self.calibration_path} is not valid JSON: {exc}") from exc
-            for key in ("accept_threshold", "reject_threshold", "min_margin", "stage", "setup", "judge"):
-                merged[key] = stored.get(key)
-            merged["source"] = "calibration.json"
-        for key in ("accept_threshold", "reject_threshold", "min_margin"):
-            explicit = self.data["decision"].get(key)
-            if explicit is not None:
-                merged[key] = explicit
-                merged["source"] = "config"
-        return merged
+    def calibration(self) -> dict[str, Any]:
+        """What `tune` stored in calibration.json ({} when it has not run)."""
+        if not self.calibration_path.is_file():
+            return {}
+        try:
+            stored = json.loads(self.calibration_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise TaxomapError(f"{self.calibration_path} is not valid JSON: {exc}") from exc
+        if not isinstance(stored, dict):
+            raise TaxomapError(f"{self.calibration_path} must hold a JSON object; run `taxomap.py tune` again.")
+        return stored
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -257,14 +249,23 @@ def validate(config: Config) -> None:
     data = config.data
     problems: list[str] = []
 
-    def check(section: str, key: str, allowed: set[str], optional: bool = False) -> None:
+    def check(section: str, key: str, allowed: set[str]) -> None:
         value = data[section].get(key)
-        if value is None and optional:
-            return
-        if value not in allowed:
+        if not isinstance(value, str) or value not in allowed:
             problems.append(
                 f"{section}.{key} = {value!r}; expected one of: {', '.join(sorted(allowed))}"
             )
+
+    def number(where: str, at_least: int | None = None, optional: bool = False) -> None:
+        """A number; with `at_least`, a whole number that is not smaller."""
+        value: Any = data
+        for part in where.split("."):
+            value = value[part]
+        if value is None and optional:
+            return
+        whole = at_least is not None
+        if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)) or (whole and value < at_least):
+            problems.append(f"{where} = {value!r}; expected a " + (f"whole number of at least {at_least}" if whole else "number"))
 
     check("embedding", "provider", _EMBEDDING_PROVIDERS)
     check("store", "backend", _STORE_BACKENDS)
@@ -285,8 +286,10 @@ def validate(config: Config) -> None:
         problems.append("embedding.base_url is required for provider 'openai-compatible'")
 
     targets = data["taxonomy"]["targets"]
-    if not (targets in {"all", "leaves"} or (isinstance(targets, dict) and "levels" in targets)):
-        problems.append("taxonomy.targets must be 'all', 'leaves' or {levels: [..]}")
+    levels = targets.get("levels") if isinstance(targets, dict) else None
+    if targets not in ("all", "leaves") and not (
+            isinstance(levels, list) and levels and all(isinstance(level, int) for level in levels)):
+        problems.append("taxonomy.targets must be 'all', 'leaves' or {levels: [1, 2]}")
 
     if data["rerank"]["enabled"]:
         check("rerank", "provider", _RERANK_PROVIDERS)
@@ -305,23 +308,30 @@ def validate(config: Config) -> None:
                             "e.g. '*Q4_K_M.gguf')")
         if data["judge"]["when"] not in {"always", "ambiguous"}:
             problems.append("judge.when must be 'always' or 'ambiguous'")
-        bad = set(data["judge"]["auto_accept"] or []) - {"high", "medium", "low"}
-        if bad:
-            problems.append(f"judge.auto_accept has unknown levels: {sorted(bad)}")
+        levels = data["judge"]["auto_accept"]
+        if levels is not None and (not isinstance(levels, list) or set(map(str, levels)) - {"high", "medium", "low"}):
+            problems.append("judge.auto_accept must be null or a list of: high, medium, low")
+        for key in ("top_n", "votes", "concurrency"):
+            number(f"judge.{key}", at_least=1)
 
     if data["output"]["sssom"]["enabled"]:
-        from .sssom import check_settings
-
         problems.extend(check_settings(data["output"]["sssom"]))
 
-    if not isinstance(data["retrieval"]["top_k"], int) or data["retrieval"]["top_k"] < 1:
-        problems.append("retrieval.top_k must be a positive integer")
+    for where in ("retrieval.top_k", "embedding.batch_size"):
+        number(where, at_least=1)
+    number("output.alternatives", at_least=0)
+    for where in ("retrieval.hybrid.rrf_k", "retrieval.hybrid.keyword_weight"):
+        number(where)
+    for key in (*THRESHOLD_KEYS, "estimate_min_gap"):
+        number(f"decision.{key}", optional=True)
     if data["decision"]["without_examples"] not in {"estimate", "review"}:
         problems.append("decision.without_examples must be 'estimate' or 'review'")
     if data["decision"]["unsure"] not in {"keep", "discard"}:
         problems.append("decision.unsure must be 'keep' or 'discard'")
-    if data["rerank"]["enabled"] and data["rerank"]["top_n"] > data["retrieval"]["top_k"]:
-        problems.append("rerank.top_n cannot exceed retrieval.top_k")
+    if data["rerank"]["enabled"]:
+        number("rerank.top_n", at_least=1)
+        if not problems and data["rerank"]["top_n"] > data["retrieval"]["top_k"]:
+            problems.append("rerank.top_n cannot exceed retrieval.top_k")
 
     if problems:
         raise TaxomapError(f"Invalid configuration in {config.source}:\n  - " + "\n  - ".join(problems))

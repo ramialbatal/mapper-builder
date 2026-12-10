@@ -5,4 +5,4 @@ alias/exact match -> dense retrieval (+ optional lexical fusion) -> optional
 reranker -> optional LLM judge -> decision (matched / review / no_match).
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

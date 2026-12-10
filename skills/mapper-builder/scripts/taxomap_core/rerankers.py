@@ -10,8 +10,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from .http import post_json
-from .util import TaxomapError, get_secret, log, require
+from .http import bearer, post_json
+from .util import TaxomapError, get_secret, load_fastembed, log, require
 
 API_PRESETS: dict[str, dict[str, Any]] = {
     "cohere": {"url": "https://api.cohere.com/v2/rerank", "key_env": "COHERE_API_KEY", "top_param": "top_n"},
@@ -58,10 +58,7 @@ class ApiReranker(Reranker):
         self.key_env = cfg.get("api_key_env") or preset["key_env"]
 
     def _score(self, query: str, documents: list[str]) -> list[float]:
-        headers = {}
-        key = get_secret(self.key_env, "the rerank API", required=self.cfg["provider"] != "tei")
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+        headers = bearer(get_secret(self.key_env, "the rerank API", required=self.cfg["provider"] != "tei"))
         if self.cfg["provider"] == "tei":
             payload: dict[str, Any] = {"query": self._query(query), "texts": documents}
         else:
@@ -69,20 +66,19 @@ class ApiReranker(Reranker):
             payload[self.top_param] = len(documents)
         payload.update(self.cfg.get("extra_body") or {})
         response = post_json(self.url, payload, headers, timeout=self.cfg.get("timeout") or 120)
-        results = response
-        if isinstance(response, dict):
-            results = response.get("results") or response.get("data") or []
-        scores = [float("-inf")] * len(documents)
-        for item in results:
-            index = item.get("index")
-            value = item.get("relevance_score", item.get("score"))
-            if index is None or value is None or not 0 <= int(index) < len(documents):
-                raise TaxomapError(
-                    "Unexpected rerank response shape: expected items with 'index' and "
-                    "'relevance_score'. See references/matching-strategies.md."
-                )
-            scores[int(index)] = float(value)
-        return scores
+        results = response.get("results") or response.get("data") if isinstance(response, dict) else response
+        scores: dict[int, float] = {}
+        for item in results if isinstance(results, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("index"), int):
+                value = item.get("relevance_score", item.get("score"))
+                if isinstance(value, (int, float)):
+                    scores[item["index"]] = float(value)
+        if sorted(scores) != list(range(len(documents))):  # a missing score must never rank a candidate last
+            raise TaxomapError(
+                f"Unexpected rerank response from {self.url}: expected one item per document with 'index' and "
+                f"'relevance_score' (or 'score'), got {str(response)[:200]!r}. See references/matching-strategies.md."
+            )
+        return [scores[index] for index in range(len(documents))]
 
     def score_many(self, pairs: list[tuple[str, list[str]]]) -> list[list[float]]:
         workers = max(1, int(self.cfg.get("concurrency") or 4))
@@ -123,26 +119,18 @@ class FastEmbedReranker(Reranker):
 
         self.model = cfg.get("model") or self.DEFAULT_MODEL
         log(f"Loading local reranker {self.model} (downloaded on first use) ...")
-        try:
-            self._model = TextCrossEncoder(self.model)
-        except ValueError as exc:
-            names = sorted(m["model"] for m in TextCrossEncoder.list_supported_models())
-            raise TaxomapError(
-                f"fastembed does not provide the reranker '{self.model}'. It provides: " + ", ".join(names)
-                + ". For any other Hugging Face reranker use provider: cross-encoder."
-            ) from exc
+        self._model = load_fastembed(TextCrossEncoder, self.model, "reranker", "cross-encoder")
 
     def _score(self, query: str, documents: list[str]) -> list[float]:
         values = list(self._model.rerank(self._query(query), documents))
         return [float(v) for v in values]
 
 
+_RERANKERS = {**dict.fromkeys(API_PRESETS, ApiReranker), "cross-encoder": CrossEncoderReranker,
+              "fastembed": FastEmbedReranker}
+
+
 def make_reranker(cfg: dict[str, Any]) -> Reranker:
-    provider = cfg.get("provider")
-    if provider in API_PRESETS:
-        return ApiReranker(cfg)
-    if provider == "cross-encoder":
-        return CrossEncoderReranker(cfg)
-    if provider == "fastembed":
-        return FastEmbedReranker(cfg)
-    raise TaxomapError(f"Unknown rerank provider: {provider!r}")
+    if cfg.get("provider") not in _RERANKERS:
+        raise TaxomapError(f"Unknown rerank provider: {cfg.get('provider')!r}")
+    return _RERANKERS[cfg["provider"]](cfg)

@@ -14,22 +14,31 @@ from typing import Any
 
 import numpy as np
 
+from .util import log
+
+
+def _open(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.execute("CREATE TABLE IF NOT EXISTS vectors (ns TEXT, key TEXT, dim INTEGER, data BLOB, "
+                 "PRIMARY KEY (ns, key))")
+    conn.execute("CREATE TABLE IF NOT EXISTS blobs (ns TEXT, key TEXT, data TEXT, PRIMARY KEY (ns, key))")
+    conn.commit()
+    return conn
+
 
 class Cache:
+    """`path=None` (or a folder that cannot be written) gives a cache that remembers nothing."""
+
     def __init__(self, path: Path | None):
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         if path is not None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(str(path), check_same_thread=False)
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS vectors (ns TEXT, key TEXT, dim INTEGER, data BLOB, "
-                "PRIMARY KEY (ns, key))"
-            )
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS blobs (ns TEXT, key TEXT, data TEXT, PRIMARY KEY (ns, key))"
-            )
-            self._conn.commit()
+            try:
+                self._conn = _open(path)
+            except (OSError, sqlite3.Error) as exc:
+                # A read-only folder (a shared or installed mapper) must still be able to match.
+                log(f"Warning: the cache at {path} cannot be used ({exc}); continuing without it.")
 
     def get_vectors(self, namespace: str, keys: list[str]) -> dict[str, np.ndarray]:
         if not self._conn or not keys:

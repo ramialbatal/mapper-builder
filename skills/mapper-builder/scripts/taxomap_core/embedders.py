@@ -16,8 +16,12 @@ from typing import Any, Callable
 import numpy as np
 
 from .cache import Cache
-from .http import ApiError, post_json
-from .util import TaxomapError, batched, get_secret, log, require, stable_hash
+from .http import ApiError, bearer, post_json
+from .util import TaxomapError, batched, get_secret, load_fastembed, log, match_key, require, stable_hash
+
+# How providers say "this batch or text is too large" in the body of a 400, 413 or 422.
+_TOO_LARGE = re.compile(r"too (many|large|long)|exceed|batch size|max(imum)? (context|input|batch|tokens|length|number)"
+                        r"|(context|token) (length|limit|window)", re.IGNORECASE)
 
 
 def l2_normalize(matrix: np.ndarray) -> np.ndarray:
@@ -82,9 +86,9 @@ class Embedder:
         for key, text in zip(keys, texts):
             if key not in cached and key not in pending:
                 pending[key] = text
-        pending_keys = list(pending)
-        done = len(texts) - sum(1 for k in keys if k in pending)
-        for chunk in batched(pending_keys, self.batch_size):
+        total = len(set(keys))  # progress counts distinct texts: a repeated text is embedded once
+        done = total - len(pending)
+        for chunk in batched(list(pending), self.batch_size):
             vectors = self._embed_resilient([pending[k] for k in chunk], side)
             for key, vector in zip(chunk, vectors):
                 cached[key] = vector
@@ -92,9 +96,13 @@ class Embedder:
                 self.cache.put_vectors(namespace, list(chunk), vectors)
             done += len(chunk)
             if progress:
-                progress(min(done, len(texts)), len(texts))
+                progress(done, total)
 
-        matrix = np.vstack([cached[k] for k in keys]).astype(np.float32)
+        try:
+            matrix = np.vstack([cached[k] for k in keys]).astype(np.float32)
+        except ValueError as exc:
+            raise TaxomapError("Cached and new vectors have different sizes: the model's output changed. "
+                               "Delete the cache folder and run again.") from exc
         return l2_normalize(matrix) if self.normalize else matrix
 
     def _embed_resilient(self, texts: list[str], side: str) -> np.ndarray:
@@ -103,17 +111,20 @@ class Embedder:
             self.calls += 1
             vectors = np.asarray(self._embed(texts, side), dtype=np.float32)
         except ApiError as exc:
-            too_big = exc.status in {400, 413, 422} and re.search(
-                r"(too (many|large|long)|maximum|exceed|batch size|token)", exc.body or "", re.IGNORECASE
-            )
-            if too_big and len(texts) > 1:
-                half = len(texts) // 2
-                log(f"  provider rejected a batch of {len(texts)}; splitting")
-                return np.vstack([
-                    self._embed_resilient(texts[:half], side),
-                    self._embed_resilient(texts[half:], side),
-                ])
-            raise
+            if exc.status not in {400, 413, 422} or not _TOO_LARGE.search(exc.body or ""):
+                raise
+            if len(texts) == 1:
+                raise ApiError(f"{exc}\nThe text that is too long starts with: {texts[0][:80]!r}",
+                               exc.status, exc.body) from None
+            half = len(texts) // 2
+            log(f"  provider rejected a batch of {len(texts)}; splitting")
+            return np.vstack([
+                self._embed_resilient(texts[:half], side),
+                self._embed_resilient(texts[half:], side),
+            ])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TaxomapError(f"Could not read the embedding provider's response ({exc.__class__.__name__}: {exc}); "
+                               "expected one list of numbers per text.") from exc
         if vectors.ndim != 2 or vectors.shape[0] != len(texts):
             raise TaxomapError(
                 f"Embedding provider returned {vectors.shape} for {len(texts)} texts; "
@@ -183,8 +194,7 @@ class CohereEmbedder(Embedder):
         payload.update(settings["extra"])
         base = (self.cfg.get("base_url") or "https://api.cohere.com").rstrip("/")
         key = get_secret(self.cfg.get("api_key_env") or "COHERE_API_KEY", "the Cohere API")
-        response = post_json(base + "/v2/embed", payload, {"Authorization": f"Bearer {key}"},
-                             timeout=self.cfg.get("timeout") or 120)
+        response = post_json(base + "/v2/embed", payload, bearer(key), timeout=self.cfg.get("timeout") or 120)
         try:
             return np.asarray(response["embeddings"]["float"], dtype=np.float32)
         except (KeyError, TypeError) as exc:
@@ -276,15 +286,7 @@ class FastEmbedEmbedder(Embedder):
         super().__init__(cfg, cache)
         fastembed = require("fastembed", "fastembed", "light local embedding models (ONNX, no PyTorch)")
         log(f"Loading local ONNX embedding model {self.model} (downloaded on first use) ...")
-        try:
-            self._model = fastembed.TextEmbedding(self.model)
-        except ValueError as exc:
-            names = sorted(m["model"] for m in fastembed.TextEmbedding.list_supported_models())
-            raise TaxomapError(
-                f"fastembed does not provide the model '{self.model}'. Models it provides include: "
-                + ", ".join(names[:12]) + (", ..." if len(names) > 12 else "")
-                + ". For any other local model use provider: sentence-transformers."
-            ) from exc
+        self._model = load_fastembed(fastembed.TextEmbedding, self.model, "embedding model", "sentence-transformers")
 
     side_settings = _local_side_settings
 
@@ -320,8 +322,6 @@ class HashingEmbedder(Embedder):
         return {"provider": "hashing", "model": self.model, "dimensions": self.dim, "normalize": True}
 
     def _embed(self, texts: list[str], side: str) -> np.ndarray:
-        from .util import match_key
-
         out = np.zeros((len(texts), self.dim), dtype=np.float32)
         for row, text in enumerate(texts):
             padded = f" {match_key(text)} "
@@ -338,18 +338,13 @@ class HashingEmbedder(Embedder):
         return out
 
 
+_EMBEDDERS = {
+    "openai-compatible": OpenAICompatibleEmbedder, "cohere": CohereEmbedder, "gemini": GeminiEmbedder,
+    "sentence-transformers": SentenceTransformersEmbedder, "fastembed": FastEmbedEmbedder, "hashing": HashingEmbedder,
+}
+
+
 def make_embedder(cfg: dict[str, Any], cache: Cache | None = None) -> Embedder:
-    provider = cfg.get("provider")
-    if provider == "openai-compatible":
-        return OpenAICompatibleEmbedder(cfg, cache)
-    if provider == "cohere":
-        return CohereEmbedder(cfg, cache)
-    if provider == "gemini":
-        return GeminiEmbedder(cfg, cache)
-    if provider == "sentence-transformers":
-        return SentenceTransformersEmbedder(cfg, cache)
-    if provider == "fastembed":
-        return FastEmbedEmbedder(cfg, cache)
-    if provider == "hashing":
-        return HashingEmbedder(cfg, cache)
-    raise TaxomapError(f"Unknown embedding provider: {provider!r}")
+    if cfg.get("provider") not in _EMBEDDERS:
+        raise TaxomapError(f"Unknown embedding provider: {cfg.get('provider')!r}")
+    return _EMBEDDERS[cfg["provider"]](cfg, cache)

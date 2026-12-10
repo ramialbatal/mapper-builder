@@ -33,7 +33,7 @@ the things are:
 
 Ask your agent to analyse your data, from a file, a database or anything else. When a
 field it is about to count or group is written in many ways, it offers to standardise
-it first, in two lines, and you say yes or no. For each field, it asks **five quick
+it first, in a few lines, and you say yes or no. For each field, it asks **five quick
 questions** (your list, how accurate versus fast, and a few more), prepares the list
 once, and saves the result as **a mapper skill** that any agent can reuse later. Every
 answer has a suggested default that runs on your computer, free, with no API key.
@@ -65,7 +65,7 @@ a few MB for a short list, about 165 MB for ESCO's 10,715 skills (mostly the sea
 
 ```bash
 uv run --with fastembed scripts/taxomap.py match -c mapper "not enough exp."
-# not enough exp.  ->  R03 :: Insufficient experience
+# not enough exp.  ->  R03 :: Insufficient experience  (hybrid, score 0.93, estimated)
 ```
 
 **From Python:**
@@ -155,7 +155,7 @@ your own examples rather than quoting a number. Two tests without any checked ex
 
 | Test | Labelled confident | Right when confident | Right overall |
 |---|---|---|---|
-| O*NET job titles | 10% | 88% | not measured |
+| 500 job titles to O*NET's 1,016 occupations, default | 10% | 88% | 30% |
 | 304 everyday skills to ESCO's 10,715 skills, default | 17% | 96% | 62% |
 | same, with the reranker | 17% | 96% | 73% |
 | same, with the local AI judge | 0% (unsure until checked) | | 76% |

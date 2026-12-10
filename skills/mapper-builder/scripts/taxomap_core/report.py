@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .engine import Mapper
+from .sssom import write_sssom
 from .tabular import markdown_table, write_csv, write_jsonl
 from .util import round_score as _round
 
@@ -20,6 +21,10 @@ def timestamp() -> str:
 def discards_unsure(mapper: Mapper) -> bool:
     """decision.unsure: discard means no best guess is written for unsure rows."""
     return mapper.config["decision"].get("unsure") == "discard"
+
+
+def _key(result: dict[str, Any]) -> tuple[str, str]:
+    return result["text"], result["context"] or ""
 
 
 def flat_result(result: dict[str, Any], mapper: Mapper, alternatives: int) -> dict[str, Any]:
@@ -35,6 +40,7 @@ def flat_result(result: dict[str, Any], mapper: Mapper, alternatives: int) -> di
         "decision": result["decision"],
         "suggested_id": (result["concept_id"] or "") if keep_guess else "",
         "suggested_label": (result["label"] or "") if keep_guess else "",
+        "suggested_path": (result["path"] or "") if keep_guess else "",
         "stage": result["stage"],
         "score": _round(result["score"]),
         "margin": _round(result["margin"]),
@@ -61,10 +67,9 @@ def detailed_result(result: dict[str, Any], mapper: Mapper) -> dict[str, Any]:
     """Full JSON record: everything needed to audit one decision."""
     candidates = []
     for rank, candidate in enumerate(result["candidates"], start=1):
-        concept = mapper.taxonomy.concepts[candidate["id"]]
+        concept = mapper.concept_view(candidate["id"])
         candidates.append({
-            "rank": rank, "id": candidate["id"], "label": concept["label"],
-            "path": " > ".join(concept["path"]),
+            "rank": rank, "id": candidate["id"], "label": concept["label"], "path": concept["path"],
             "similarity": _round(candidate.get("dense")),
             "similarity_rank": candidate.get("dense_rank"),
             "keyword_rank": candidate.get("lexical_rank"),
@@ -82,41 +87,40 @@ def detailed_result(result: dict[str, Any], mapper: Mapper) -> dict[str, Any]:
     }
 
 
+def _queue_columns(decision: str, with_ids: bool) -> list[str]:
+    guess = ["suggested_id", "suggested_label", "suggested_path"] if decision == "review" else []
+    return ["text", "context", "occurrences", *(["row_ids"] if with_ids else []), *guess, "stage", "score",
+            "rationale", "other_candidates" if decision == "review" else "closest_candidates", "correct_id"]
+
+
 def _queue_rows(results: list[dict[str, Any]], ids: list[str] | None, mapper: Mapper, decision: str) -> list[dict[str, Any]]:
     """One row per distinct (text, context) with the given decision, most frequent first."""
-    frequency = Counter((r["text"], r["context"] or "") for r in results)
+    frequency = Counter(_key(r) for r in results)
     row_ids: dict[tuple[str, str], list[str]] = {}
-    if ids is not None:
-        for result, row_id in zip(results, ids):
-            if row_id:
-                row_ids.setdefault((result["text"], result["context"] or ""), []).append(row_id)
-    seen: set[tuple[str, str]] = set()
-    queue = []
+    for result, row_id in zip(results, ids or []):
+        if row_id:
+            row_ids.setdefault(_key(result), []).append(row_id)
+    queue: dict[tuple[str, str], dict[str, Any]] = {}
     for result in results:
-        key = (result["text"], result["context"] or "")
-        if result["decision"] != decision or key in seen:
+        key = _key(result)
+        if result["decision"] != decision or key in queue:
             continue
-        seen.add(key)
-        options = [f"{c['id']} :: {mapper.taxonomy.concepts[c['id']]['label']}" for c in result["candidates"][:5]]
-        row: dict[str, Any] = {"text": result["text"], "context": result["context"] or "", "occurrences": frequency[key]}
-        if ids is not None:
-            mine = row_ids.get(key, [])
-            row["row_ids"] = "|".join(mine[:10]) + (f" (+{len(mine) - 10} more)" if len(mine) > 10 else "")
-        if decision == "review":
-            unsure_none = result["concept_id"] is None
-            row.update({
-                "suggested_id": "NONE" if unsure_none else result["concept_id"],
-                "suggested_label": "(no entry fits)" if unsure_none else (result["label"] or ""),
-                "suggested_path": result["path"] or "",
-            })
-        row.update({
+        mine = row_ids.get(key, [])
+        guess = result["concept_id"] if decision == "review" else None
+        queue[key] = {
+            "text": key[0], "context": key[1], "occurrences": frequency[key],
+            "row_ids": "|".join(mine[:10]) + (f" (+{len(mine) - 10} more)" if len(mine) > 10 else ""),
+            # An unsure "no entry fits" is a suggestion too: `ok` confirms it.
+            "suggested_id": guess or "NONE",
+            "suggested_label": (result["label"] or "") if guess else "(no entry fits)",
+            "suggested_path": result["path"] or "",
             "stage": result["stage"], "score": _round(result["score"]), "rationale": result["rationale"] or "",
-            "other_candidates" if decision == "review" else "closest_candidates": " || ".join(options),
+            "other_candidates" if decision == "review" else "closest_candidates": " || ".join(
+                f"{c['id']} :: {mapper.taxonomy.concepts[c['id']]['label']}"
+                for c in [c for c in result["candidates"] if c["id"] != guess][:5]),
             "correct_id": "",
-        })
-        queue.append(row)
-    queue.sort(key=lambda row: (-row["occurrences"], -(row["score"] or 0.0)))
-    return queue
+        }
+    return sorted(queue.values(), key=lambda row: (-row["occurrences"], -(row["score"] or 0.0)))
 
 
 def write_run(run_dir: Path, records: list[dict[str, Any]], results: list[dict[str, Any]], mapper: Mapper,
@@ -133,25 +137,19 @@ def write_run(run_dir: Path, records: list[dict[str, Any]], results: list[dict[s
     write_csv(run_dir / "mappings.csv", flat_rows)
     write_jsonl(run_dir / "mappings.jsonl", (detailed_result(r, mapper) for r in results))
 
-    ids = [str(record.get(id_column) or "") for record in records] if id_column else None
+    ids = None
+    if id_column:
+        ids = ["" if record.get(id_column) is None else str(record[id_column]) for record in records]
     # Review queue: strings a person must decide. No-match list: strings the pipeline decided have
     # no entry; skim the frequent ones, they show gaps in the taxonomy and occasional misses.
-    queue = _queue_rows(results, ids, mapper, "review")
-    unmatched = _queue_rows(results, ids, mapper, "no_match")
-    write_csv(run_dir / "review_queue.csv", queue, [
-        "text", "context", "occurrences", *(["row_ids"] if ids is not None else []), "suggested_id",
-        "suggested_label", "suggested_path", "stage", "score", "rationale", "other_candidates", "correct_id",
-    ])
-    write_csv(run_dir / "no_match.csv", unmatched, [
-        "text", "context", "occurrences", *(["row_ids"] if ids is not None else []), "stage", "score",
-        "rationale", "closest_candidates", "correct_id",
-    ])
+    queues = {}
+    for decision, name in (("review", "review_queue.csv"), ("no_match", "no_match.csv")):
+        queues[decision] = _queue_rows(results, ids, mapper, decision)
+        write_csv(run_dir / name, queues[decision], _queue_columns(decision, ids is not None))
 
     sssom_rows = None
     sssom_settings = mapper.config["output"]["sssom"]
     if sssom_settings["enabled"]:
-        from .sssom import write_sssom
-
         sssom_rows = write_sssom(
             run_dir / "mappings.sssom.tsv", results, sssom_settings,
             metric=mapper.config["retrieval"]["metric"], score_stage=mapper.score_stage,
@@ -163,8 +161,9 @@ def write_run(run_dir: Path, records: list[dict[str, Any]], results: list[dict[s
     summary.update({
         "sssom_rows": sssom_rows,
         "input": input_name, "text_column": text_column, "run_dir": str(run_dir),
-        "review_queue_rows": len(queue), "no_match_rows": len(unmatched), "usage": mapper.usage(),
-        "calibrated": mapper.calibrated, "thresholds": mapper.thresholds,
+        "review_queue_rows": len(queues["review"]), "no_match_rows": len(queues["no_match"]),
+        "usage": mapper.usage(), "calibrated": mapper.calibrated, "thresholds": mapper.thresholds,
+        "unsure": mapper.config["decision"].get("unsure"),
         "stages": mapper.stages, "index": {k: mapper.manifest.get(k) for k in ("created_at", "concepts", "vectors", "embedding")},
         "taxonomy": {**(mapper.manifest.get("taxonomy") or {}), "name": mapper.config["taxonomy"]["name"],
                      "version": mapper.config["taxonomy"]["version"]},
@@ -178,7 +177,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     decisions = Counter(r["decision"] for r in results)
     stages = Counter(r["stage"] for r in results)
     distinct = len({r["text"] for r in results})
-    distinct_pairs = len({(r["text"], r["context"] or "") for r in results})
+    distinct_pairs = len({_key(r) for r in results})
     pending = sum(1 for r in results if "judge_pending" in r["flags"])
     return {
         "rows": len(results), "distinct_strings": distinct, "distinct_text_context_pairs": distinct_pairs,
@@ -193,8 +192,8 @@ def run_report(summary: dict[str, Any]) -> str:
         "# Mapping run",
         "",
         f"- Input: `{summary['input']}` (column `{summary['text_column']}`), {summary['rows']} rows, "
-        f"{summary['distinct_strings']} distinct strings"
-        + (f" ({summary['distinct_text_context_pairs']} distinct string + context pairs)"
+        f"{summary['distinct_strings']} distinct texts"
+        + (f" ({summary['distinct_text_context_pairs']} distinct text + context pairs)"
            if summary["distinct_text_context_pairs"] != summary["distinct_strings"] else ""),
         f"- Taxonomy: {summary['taxonomy'].get('name') or 'unnamed'}"
         f"{' (version: ' + str(summary['taxonomy']['version']) + ')' if summary['taxonomy'].get('version') else ''}, "
@@ -226,7 +225,7 @@ def run_report(summary: dict[str, Any]) -> str:
     if not summary["calibrated"] and not summary["stages"].get("judge"):
         lines += [
             "> No checked examples yet, so confidence is estimated, not measured: besides alias and exact "
-            "matches, a row is accepted only when the search methods agree on it (flag `estimated`), and the "
+            "matches, a row is confident only when the search methods agree on it (flag `estimated`), and the "
             "rest are marked `review` (unsure). Check about 50 examples (`taxomap.py sample`), then run "
             "`taxomap.py eval` and `taxomap.py tune` to measure accuracy and set the bar.",
             "",
@@ -234,18 +233,20 @@ def run_report(summary: dict[str, Any]) -> str:
     lines += [
         "## Files",
         "",
-        "- `mappings.csv`: one row per input row. `match_*` is filled only for accepted rows "
-        "(`decision` = `matched`); for `review` rows the best guess is in `suggested_*`",
+        "- `mappings.csv`: one row per input row. `match_*` is filled only for confident rows "
+        "(`decision` = `matched`); "
+        + ("unsure rows (`review`) carry no best guess, as `decision.unsure: discard` asks"
+           if summary.get("unsure") == "discard" else "for unsure rows (`review`) the best guess is in `suggested_*`"),
         "- `mappings.jsonl`: full audit detail, including every candidate and its scores",
-        f"- `review_queue.csv`: {summary['review_queue_rows']} distinct strings that need a human decision; "
+        f"- `review_queue.csv`: {summary['review_queue_rows']} distinct unsure texts with the best guess, to check; "
         "fill `correct_id` (a concept id, `ok` for the suggestion, or `NONE`) and feed it back with `taxomap.py learn`",
-        f"- `no_match.csv`: {summary['no_match_rows']} distinct strings judged to have no entry, most frequent "
+        f"- `no_match.csv`: {summary['no_match_rows']} distinct texts judged to have no entry, most frequent "
         "first; skim it for gaps in the taxonomy, and correct a miss by filling `correct_id` and running `learn`",
         "- `run.json`: settings, usage and counts for this run",
     ]
     if summary.get("sssom_rows") is not None:
         lines.append(
-            f"- `mappings.sssom.tsv`: the {summary['sssom_rows']} accepted mappings in SSSOM format, "
+            f"- `mappings.sssom.tsv`: the {summary['sssom_rows']} confident mappings in SSSOM format, "
             "for exchange with other tools"
         )
     lines += [
@@ -285,7 +286,8 @@ def eval_report(report: dict[str, Any]) -> str:
         row.update({key: pct(value) if key != "mrr" else f"{value:.3f}" for key, value in metrics.items()})
         stage_rows.append(row)
     columns = list(dict.fromkeys(key for row in stage_rows for key in row))
-    lines += [markdown_table(stage_rows, columns) if stage_rows else "(no string reached retrieval)", ""]
+    empty = "(no example reached the search)" if report["in_taxonomy"] else "(no example has a concept: all are NONE)"
+    lines += [markdown_table(stage_rows, columns) if stage_rows else empty, ""]
     lines += [
         "Measured on the examples that have a concept. accuracy@1: the right concept is ranked first. "
         "recall@k: it is somewhere in the top k (the ceiling for later stages).",
@@ -305,13 +307,13 @@ def eval_report(report: dict[str, Any]) -> str:
     ]), ""]
     lines += [
         f"Automation rate: {pct(final['automation_rate'])} decided without a person. "
-        f"Top-1 accuracy ignoring decisions: {pct(final['top1_accuracy_ignoring_decisions'])}.",
+f"Right overall, confident and unsure answers together: {pct(final['overall_accuracy'])}.",
         "",
     ]
     if report["judge_confidence"]:
         lines += ["## Judge confidence vs. reality", "", markdown_table([
             {"confidence": level, "rows": stats["n"], "accuracy": pct(stats["accuracy"])}
-            for level, stats in sorted(report["judge_confidence"].items())
+            for level, stats in report["judge_confidence"].items()
         ]), ""]
     if report["error_types"]:
         lines += ["## Error types", "", markdown_table([

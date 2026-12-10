@@ -73,6 +73,7 @@ jobs:
         run: |
           T="uv run --python 3.12 --with fastembed skills/mapper-builder/scripts/taxomap.py"
           E=skills/mapper-builder/assets/example
+          $T profile --input $E/inputs.csv
           $T init --dir /tmp/demo
           $T ingest -c /tmp/demo --source $E/taxonomy.csv --id-col code --label-col name \
             --synonyms-col alt_names --definition-col description --parent-col parent_code
@@ -82,3 +83,7 @@ jobs:
           $T map -c /tmp/demo --input $E/inputs.csv --column skill_text --context-column source_sentence
           $T status -c /tmp/demo
           $T match -c /tmp/demo "python" "team leadership skills" --json
+          $T sample -c /tmp/demo --input $E/inputs.csv --column skill_text -n 5
+          $T export-skill -c /tmp/demo --dir /tmp/skills
+          uvx --from skills-ref agentskills validate /tmp/skills/map-to-*
+          (cd /tmp/skills/map-to-* && uv run --python 3.12 --with fastembed scripts/taxomap.py match -c mapper "python")

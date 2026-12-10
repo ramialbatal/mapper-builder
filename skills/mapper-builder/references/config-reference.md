@@ -152,12 +152,12 @@ Blocks: `references/matching-strategies.md`.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `accept_threshold` | `null` | Score at or above which a match is accepted automatically |
+| `accept_threshold` | `null` | Score at or above which a match is confident |
 | `reject_threshold` | `null` | Score below which the row becomes `no_match` |
-| `min_margin` | `null` | Required gap between the first and second candidate for auto-accept |
-| `without_examples` | `estimate` | Before `tune` has run: `estimate` accepts a match when embedding search, keyword search and the reranker (if on) all rank it first with a clear lead (flag `estimated`); `review` accepts nothing beyond aliases, exact matches and the judge |
+| `min_margin` | `null` | Required gap between the first and second candidate for a confident match |
+| `without_examples` | `estimate` | Before `tune` has run: `estimate` accepts a match when embedding search, keyword search and the reranker (if on) all rank it first with a clear lead (flag `estimated`); `review` accepts nothing beyond aliases and exact matches |
 | `estimate_min_gap` | `null` | The lead over the runner-up that `estimate` needs. `null` uses the value measured for the default models; other models then get no estimate unless you set one |
-| `unsure` | `keep` | Rows nobody accepted: `keep` writes the best guess and score (marked unsure); `discard` writes no guess, so the row stays unmatched |
+| `unsure` | `keep` | Rows that are not confident: `keep` writes the best guess and score (marked unsure); `discard` writes no guess, so the row stays unmatched |
 
 Leave these `null` and let `taxomap.py tune` write `calibration.json`. Values set here
 override that file and are trusted as given, so set them only deliberately.
@@ -189,6 +189,7 @@ override that file and are trusted as given, so set them only deliberately.
 | `taxomap.yaml` | `init`, then edited | Configuration | yes |
 | `taxonomy.jsonl` | `ingest` | Canonical taxonomy | yes, if the license allows |
 | `aliases.csv` | `learn` or by hand | Confirmed mappings | yes |
+| `gold_draft.csv` | `sample` | Texts with suggested entries, for the user to label | no |
 | `gold.csv` | the user | Labeled examples | yes |
 | `calibration.json` | `tune` | Thresholds and how they were derived | yes |
 | `index/` | `index` | Vectors and manifest | no (rebuildable) |

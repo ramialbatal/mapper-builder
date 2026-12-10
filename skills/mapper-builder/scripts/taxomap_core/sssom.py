@@ -52,9 +52,11 @@ JUSTIFICATIONS = {
     "judge": "semapv:CompositeMatching",
 }
 
+# `subject_type` comes first so that no data line can start with "#" (a text such as "#1 seller"
+# would otherwise be read as a header comment and dropped).
 COLUMNS = [
-    "subject_label", "predicate_id", "object_id", "object_label", "mapping_justification",
-    "subject_type", "similarity_score", "similarity_measure", "comment",
+    "subject_type", "subject_label", "predicate_id", "object_id", "object_label", "mapping_justification",
+    "similarity_score", "similarity_measure", "comment",
 ]
 
 
@@ -113,6 +115,8 @@ def write_sssom(path: Path, results: list[dict[str, Any]], settings: dict[str, A
     seen: set[tuple[str, str]] = set()
     for result in results:
         decision = result["decision"]
+        if not _one_line(result["text"]):
+            continue  # an empty cell is not a mapping
         if decision == "matched" and result["concept_id"]:
             object_id = curie(result["concept_id"], prefix, uri_prefix)
             predicate = PREDICATES.get(result.get("relation") or "", settings["default_predicate"])

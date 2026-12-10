@@ -20,8 +20,10 @@ need to share the index between services.
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,7 +33,7 @@ import numpy as np
 from .tabular import write_jsonl
 from .util import TaxomapError, batched, get_secret, log, require
 
-OVERSAMPLE = 5  # rows fetched per requested concept, before collapsing rows to concepts
+OVERSAMPLE = 5  # rows a database is first asked for per requested concept, before rows collapse to concepts
 _NAMESPACE = uuid.UUID("6f1c1f0e-7a57-4a3e-9d55-7a6f6d617021")
 
 
@@ -54,6 +56,10 @@ def _collapse(candidates: list[tuple[str, str, float]], k: int) -> list[Hit]:
 
 def _point_id(row_id: str) -> str:
     return str(uuid.uuid5(_NAMESPACE, row_id))
+
+
+def _payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {"row_id": row["row_id"], "concept_id": row["concept_id"], "kind": row["kind"]}
 
 
 class VectorStore:
@@ -87,19 +93,31 @@ class _QueryStore(VectorStore):
     def _query(self, vector: np.ndarray, limit: int, concept_filter: list[str] | None) -> list[tuple[str, str, float]]:
         raise NotImplementedError
 
+    _row_counts: Counter | None = None
+
     def _sign(self, score: float) -> float:  # higher is better everywhere; distances are negated
         return -score if self.metric == "euclidean" else score
 
     def search(self, queries: np.ndarray, k: int) -> list[list[Hit]]:
-        return [_collapse(self._query(q, k * OVERSAMPLE, None), k) for q in queries]
+        return [self._search_one(q, k) for q in queries]
+
+    def _search_one(self, query: np.ndarray, k: int) -> list[Hit]:
+        """Ask for more rows until they cover k concepts (one concept can own many of the nearest rows)."""
+        limit = k * OVERSAMPLE
+        while True:
+            rows = self._query(query, limit, None)
+            hits = _collapse(rows, k)
+            if len(hits) >= k or len(rows) < limit:
+                return hits
+            limit *= 4
 
     def score(self, queries: np.ndarray, concept_ids: list[list[str]]) -> list[dict[str, Hit]]:
+        if self._row_counts is None:
+            self._row_counts = Counter(row["concept_id"] for row in load_rows(self.index_dir))
         out = []
         for q, wanted in zip(queries, concept_ids):
-            if not wanted:
-                out.append({})
-                continue
-            hits = _collapse(self._query(q, max(50, len(wanted) * 20), wanted), len(wanted))
+            limit = sum(self._row_counts[concept_id] for concept_id in wanted)  # every row of every wanted concept
+            hits = _collapse(self._query(q, limit, wanted), len(wanted)) if limit else []
             out.append({h.concept_id: h for h in hits})
         return out
 
@@ -125,7 +143,9 @@ class LocalStore(VectorStore):
         super().__init__(cfg, index_dir, metric)
         self._vectors: np.ndarray | None = None
         self._rows: list[dict[str, Any]] | None = None
-        self._by_concept: dict[str, list[int]] | None = None
+        self._by_concept: dict[str, list[int]] = {}
+        self._order = np.empty(0, dtype=np.int64)   # row positions, grouped by concept
+        self._starts = np.empty(0, dtype=np.int64)  # where each concept's rows start in that order
 
     @property
     def _vector_file(self) -> Path:
@@ -134,7 +154,7 @@ class LocalStore(VectorStore):
     def build(self, rows: list[dict[str, Any]], vectors: np.ndarray) -> None:
         self.index_dir.mkdir(parents=True, exist_ok=True)
         np.save(self._vector_file, vectors.astype(np.float32))
-        self._vectors, self._rows, self._by_concept = None, None, None
+        self._vectors, self._rows = None, None
 
     def _load(self) -> None:
         if self._vectors is not None:
@@ -148,6 +168,10 @@ class LocalStore(VectorStore):
         self._by_concept = {}
         for position, row in enumerate(self._rows):
             self._by_concept.setdefault(row["concept_id"], []).append(position)
+        sizes = [len(positions) for positions in self._by_concept.values()]
+        self._order = np.fromiter((p for positions in self._by_concept.values() for p in positions), dtype=np.int64,
+                                  count=len(self._rows))
+        self._starts = np.concatenate([[0], np.cumsum(sizes)[:-1]]).astype(np.int64)
         if self.metric == "cosine":
             norms = np.linalg.norm(self._vectors, axis=1)
             if not np.allclose(norms, 1.0, atol=1e-3):
@@ -173,25 +197,32 @@ class LocalStore(VectorStore):
                 f"Query vectors have {queries.shape[1]} dimensions but the index has "
                 f"{self._vectors.shape[1]}. The embedding settings changed: rebuild the index."
             )
-        fetch = min(n_rows, k * OVERSAMPLE)
-        step = max(1, int(64_000_000 // max(1, n_rows)))  # keep each score block around 256 MB
+        concepts = list(self._by_concept)
+        k = min(k, len(concepts))
+        grouped_rows = None if np.array_equal(self._order, np.arange(n_rows)) else self._order
+        step = max(1, int(32_000_000 // max(1, n_rows)))  # keep each score block around 128 MB
         results: list[list[Hit]] = []
         for start in range(0, queries.shape[0], step):
             block = self._similarity(queries[start : start + step], self._vectors)
-            if fetch < n_rows:
-                top = np.argpartition(-block, fetch - 1, axis=1)[:, :fetch]
-            else:
-                top = np.tile(np.arange(n_rows), (block.shape[0], 1))
+            if grouped_rows is not None:
+                block = block[:, grouped_rows]
+            # A concept scores as its best row. Taking the best over all of its rows (not over a
+            # shortlist of rows) keeps a concept with many synonyms from crowding out the others.
+            best = np.maximum.reduceat(block, self._starts, axis=1) if n_rows else block
+            top = np.argpartition(-best, k - 1, axis=1)[:, :k] if 0 < k < len(concepts) else \
+                np.tile(np.arange(len(concepts)), (block.shape[0], 1))
             for i in range(block.shape[0]):
-                candidates = [
-                    (self._rows[j]["row_id"], self._rows[j]["concept_id"], float(block[i, j])) for j in top[i]
-                ]
-                results.append(_collapse(candidates, k))
+                hits = []
+                for c in top[i]:
+                    first = int(self._starts[c])
+                    row = self._order[first + int(np.argmax(block[i, first : first + len(self._by_concept[concepts[c]])]))]
+                    hits.append(Hit(concepts[c], float(best[i, c]), self._rows[int(row)]["row_id"]))
+                results.append(sorted(hits, key=lambda h: -h.score))
         return results
 
     def score(self, queries: np.ndarray, concept_ids: list[list[str]]) -> list[dict[str, Hit]]:
         self._load()
-        assert self._vectors is not None and self._rows is not None and self._by_concept is not None
+        assert self._vectors is not None and self._rows is not None
         out: list[dict[str, Hit]] = []
         for i, wanted in enumerate(concept_ids):
             positions = [p for cid in wanted for p in self._by_concept.get(cid, [])]
@@ -240,14 +271,14 @@ class QdrantStore(_QueryStore):
         self._client.create_collection(
             self._collection, vectors_config=m.VectorParams(size=int(vectors.shape[1]), distance=distance)
         )
-        for chunk in batched(list(range(len(rows))), 256):
+        for chunk in batched(range(len(rows)), 256):
             self._client.upsert(
                 self._collection,
                 points=[
                     m.PointStruct(
                         id=_point_id(rows[i]["row_id"]),
                         vector=vectors[i].tolist(),
-                        payload={"row_id": rows[i]["row_id"], "concept_id": rows[i]["concept_id"], "kind": rows[i]["kind"]},
+                        payload=_payload(rows[i]),
                     )
                     for i in chunk
                 ],
@@ -323,7 +354,7 @@ class PgVectorStore(_QueryStore):
                 f"CREATE TABLE {self._table} (row_id text PRIMARY KEY, concept_id text NOT NULL, "
                 f"kind text, embedding vector({dim}) NOT NULL)"
             )
-            for chunk in batched(list(range(len(rows))), 500):
+            for chunk in batched(range(len(rows)), 500):
                 cur.executemany(
                     f"INSERT INTO {self._table} (row_id, concept_id, kind, embedding) VALUES (%s, %s, %s, %s::vector)",
                     [(rows[i]["row_id"], rows[i]["concept_id"], rows[i]["kind"], self._literal(vectors[i])) for i in chunk],
@@ -343,6 +374,9 @@ class PgVectorStore(_QueryStore):
             f"ORDER BY embedding {self._OPS[self.metric]} %(q)s::vector LIMIT %(limit)s"
         )
         with self._conn.cursor() as cur:
+            if self.options.get("hnsw"):
+                # An HNSW scan returns at most ef_search rows (40 by default), whatever the LIMIT says.
+                cur.execute(f"SET hnsw.ef_search = {max(1, min(int(limit), 1000))}")
             cur.execute(sql, {"q": self._literal(vector), "ids": concept_filter, "limit": limit})
             return [(r[0], r[1], float(r[2])) for r in cur.fetchall()]
 
@@ -400,6 +434,12 @@ class PineconeStore(_QueryStore):
                 f"Pinecone index '{self._name}' has {existing_dim} dimensions but the embedding model "
                 f"produces {dim}. Use a new store.collection name or delete the old index."
             )
+        existing_metric = getattr(description, "metric", None)
+        if existing_metric and str(existing_metric) != metric:
+            raise TaxomapError(
+                f"Pinecone index '{self._name}' uses the {existing_metric} metric but retrieval.metric asks for "
+                f"{self.metric}. Use a new store.collection name or delete the old index."
+            )
         host = str(description.host)
         if self._control_url and self._control_url.startswith("http://"):
             # A local emulator serves plain HTTP; SDKs otherwise assume or add https.
@@ -413,13 +453,13 @@ class PineconeStore(_QueryStore):
             index.delete(delete_all=True, namespace=self._namespace)
         except Exception:  # noqa: BLE001 - a namespace that does not exist yet is fine
             pass
-        for chunk in batched(list(range(len(rows))), 100):
+        for chunk in batched(range(len(rows)), 100):
             index.upsert(
                 vectors=[
                     {
                         "id": _point_id(rows[i]["row_id"]),
                         "values": vectors[i].tolist(),
-                        "metadata": {"row_id": rows[i]["row_id"], "concept_id": rows[i]["concept_id"], "kind": rows[i]["kind"]},
+                        "metadata": _payload(rows[i]),
                     }
                     for i in chunk
                 ],
@@ -435,6 +475,10 @@ class PineconeStore(_QueryStore):
         )
         matches = response["matches"] if isinstance(response, dict) else response.matches
         return [(m["metadata"]["row_id"], m["metadata"]["concept_id"], self._sign(float(m["score"]))) for m in matches]
+
+    def _sign(self, score: float) -> float:
+        # Pinecone reports the squared distance for its euclidean metric.
+        return -math.sqrt(max(score, 0.0)) if self.metric == "euclidean" else score
 
     def count(self) -> int:
         stats = self._open().describe_index_stats()
@@ -474,7 +518,8 @@ class ChromaStore(_QueryStore):
             try:
                 self._collection = self._client.get_collection(self._name)
             except Exception as exc:  # noqa: BLE001
-                raise TaxomapError(f"Chroma collection '{self._name}' not found. Build it with: taxomap.py index") from exc
+                raise TaxomapError(f"Could not open the Chroma collection '{self._name}' ({exc}). "
+                                   "Build it with: taxomap.py index") from exc
         return self._collection
 
     def build(self, rows: list[dict[str, Any]], vectors: np.ndarray) -> None:
@@ -484,7 +529,7 @@ class ChromaStore(_QueryStore):
         except Exception:  # noqa: BLE001 - collection did not exist
             pass
         self._collection = self._client.create_collection(self._name, metadata={"hnsw:space": space})
-        for chunk in batched(list(range(len(rows))), 1000):
+        for chunk in batched(range(len(rows)), 1000):
             self._collection.add(
                 ids=[rows[i]["row_id"] for i in chunk],
                 embeddings=[vectors[i].tolist() for i in chunk],

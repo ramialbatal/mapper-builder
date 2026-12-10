@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 import sys
 from collections.abc import Iterable
@@ -21,12 +22,14 @@ csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
 def _read_text(path: Path) -> str:
     raw = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):  # the byte order mark of a UTF-16 file (Excel's "Unicode text")
+        return raw.decode("utf-16")
+    for encoding in ("utf-8-sig", "cp1252"):
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:
             continue
-    raise TaxomapError(f"Could not decode {path} as UTF-8, CP1252 or Latin-1 text.")
+    return raw.decode("latin-1")  # every byte is a character in Latin-1, so this cannot fail
 
 
 def _sniff_delimiter(sample: str, suffix: str) -> str:
@@ -131,9 +134,11 @@ def read_records(
     suffix = path.suffix.lower()
 
     if suffix in {".csv", ".tsv", ".tab"}:
-        text = _read_text(path)
+        text = _read_text(path).lstrip("\r\n")  # the header is the first line that is not empty
         delimiter = _sniff_delimiter(text[:20000], suffix)
-        reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+        # newline="" lets the csv module see the line endings itself: a lone CR (old Mac
+        # exports) ends a row, and a line break inside a quoted cell stays in the cell.
+        reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
         rows = []
         for row in reader:
             rows.append({(k or "").strip(): v for k, v in row.items() if k is not None})
@@ -198,7 +203,7 @@ def read_records(
         frame = pandas.read_parquet(path)
         if limit:
             frame = frame.head(limit)
-        return frame.to_dict(orient="records")
+        return frame.astype(object).where(frame.notna(), None).to_dict(orient="records")  # empty cells as None
 
     if suffix in TEXT_SUFFIXES:
         rows = _text_rows(_read_text(path).splitlines())
@@ -211,12 +216,24 @@ def read_records(
     )
 
 
+def check_columns(path: str | Path, records: list[dict[str, Any]], *columns: str | None) -> None:
+    """Fail with the list of real column names when a named column is not in the file."""
+    known = {key for record in records for key in record}
+    missing = [column for column in columns if column and column not in known]
+    if missing:
+        raise TaxomapError(f"{path} has no column named {' or '.join(repr(m) for m in missing)}. "
+                           f"Its columns: {', '.join(sorted(known)) or 'none (the file is empty)'}.")
+
+
 def write_jsonl(path: str | Path, records: Iterable[dict[str, Any]]) -> None:
+    """Write the file whole or not at all: a crash half-way leaves the previous version in place."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
+    partial = path.with_name(path.name + ".part")
+    with open(partial, "w", encoding="utf-8") as handle:
         for record in records:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    os.replace(partial, path)
 
 
 def write_csv(path: str | Path, records: list[dict[str, Any]], columns: list[str] | None = None) -> None:

@@ -77,10 +77,10 @@ def test_match_columns_hold_only_accepted_answers(indexed):
     assert "no_match.csv" in report and "suggested_*" in report
 
 
-def test_query_shows_the_best_guess_as_not_accepted(indexed, capsys):
+def test_query_shows_the_best_guess_as_unsure(indexed, capsys):
     assert run("query", "-c", str(indexed), "leading a team of 8") == 0
     out = capsys.readouterr().out
-    assert "best guess (not accepted): C.2 :: People management" in out and "match: C.2" not in out
+    assert "best guess (unsure): C.2 :: People management" in out and "match: C.2" not in out
     assert run("query", "-c", str(indexed), "python") == 0
     assert "match: A.1 :: Python programming" in capsys.readouterr().out
 
@@ -178,17 +178,17 @@ def test_eval_ignores_remembered_answers_unless_asked(indexed, capsys):
     plain = evaluate(Mapper(load_config(indexed), use_aliases=False), gold)
     assert plain["aliases_ignored"] == 1 and any("aliases" in note for note in plain["notes"])
     row = next(r for r in plain["rows"] if r["text"] == "leading a team of 8")
-    assert row["stage"] != "alias" and row["top_id"] == "C.2" and row["top_is_correct"] == "yes"
+    assert row["stage"] != "alias" and row["predicted_id"] == "C.2" and row["correct"] == "yes"
 
     remembered = evaluate(Mapper(load_config(indexed)), gold)
     row = next(r for r in remembered["rows"] if r["text"] == "leading a team of 8")
-    assert row["stage"] == "alias" and row["top_id"] == "D.3" and row["top_is_correct"] == "no"
+    assert row["stage"] == "alias" and row["predicted_id"] == "D.3" and row["correct"] == "no"
 
     run_dir = indexed / "runs" / "ev"
     assert run("eval", "-c", str(indexed), "--gold", str(indexed / "gold.csv"), "--run-dir", str(run_dir), "--json") == 0
     assert json.loads(capsys.readouterr().out)["aliases_ignored"] == 1
     rows = read_csv(run_dir / "rows.csv")
-    assert len(rows) == 16 and {"text", "expected_id", "top_id", "decision", "score", "margin", "outcome"} <= set(rows[0])
+    assert len(rows) == 16 and {"text", "expected_id", "predicted_id", "correct", "decision", "score", "margin", "outcome"} <= set(rows[0])
     assert all(r["stage"] != "alias" for r in rows)
     assert run("eval", "-c", str(indexed), "--gold", str(indexed / "gold.csv"), "--with-aliases",
                "--run-dir", str(indexed / "runs" / "ev2")) == 0
@@ -230,7 +230,7 @@ def test_random_sample_is_reproducible_and_says_so(indexed, capsys):
     out_file = indexed / "random.csv"
     assert run("sample", "-c", str(indexed), "--input", str(indexed / "inputs.csv"), "--column", "skill_text",
                "-n", "5", "--random", "--output", str(out_file)) == 0
-    assert "drawn at random" in capsys.readouterr().out and len(read_csv(out_file)) == 5
+    assert "distinct texts in random order" in capsys.readouterr().out and len(read_csv(out_file)) == 5
     assert run("sample", "-c", str(indexed), "--input", str(indexed / "inputs.csv"), "--column", "skill_text",
                "-n", "5") == 0
     assert "not a random sample" in capsys.readouterr().out
@@ -243,7 +243,7 @@ def test_audit_draws_checks_and_scores_a_run(indexed, capsys):
     assert run("map", "-c", str(indexed), "--input", str(indexed / "inputs.csv"), "--column", "skill_text",
                "--run-dir", str(run_dir)) == 0
     assert run("audit", "--run-dir", str(run_dir), "-n", "50") == 0
-    assert "randomly drawn 'matched' rows" in capsys.readouterr().out
+    assert "'matched' rows at random" in capsys.readouterr().out
     rows = read_csv(run_dir / "audit_matched.csv")
     mapped = read_csv(run_dir / "mappings.csv")
     accepted = {r["skill_text"] for r in mapped if r["decision"] == "matched" and r["stage"] != "alias"}
@@ -261,7 +261,9 @@ def test_audit_draws_checks_and_scores_a_run(indexed, capsys):
     write_rows(run_dir / "audit_matched.csv", rows)
     assert run("audit", "--scored", str(run_dir / "audit_matched.csv"), "--json") == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["checked"] == len(rows) and result["correct"] == len(rows) - 1
+    # A text that fills several rows counts once per row drawn.
+    drawn = sum(int(r["sampled_rows"]) for r in rows)
+    assert result["checked"] == drawn >= len(rows) and result["correct"] == drawn - int(rows[0]["sampled_rows"])
     assert result["ci95_low"] < result["precision"] < result["ci95_high"] <= 1
     assert result["wrong"] == [{"text": rows[0]["text"], "suggested_id": rows[0]["suggested_id"], "correct_id": "D.3"}]
 
@@ -279,8 +281,11 @@ def test_audit_sample_unit():
     records = [{"text": f"t{i % 4}", "context": None, "decision": "matched", "stage": "hybrid",
                 "match": {"id": "X", "label": "x", "path": "x"}, "score": 0.9, "rationale": ""} for i in range(12)]
     records.append({"text": "remembered", "decision": "matched", "stage": "alias", "match": {"id": "Y"}})
-    rows = audit_sample(records, n=3, seed=1)
-    assert len(rows) == 3 and len({r["text"] for r in rows}) == 3 and all(r["text"] != "remembered" for r in rows)
+    rows = audit_sample(records, n=6, seed=1)
+    # Six rows are drawn; a text drawn twice is one line that counts twice.
+    assert sum(r["sampled_rows"] for r in rows) == 6 and len(rows) == len({r["text"] for r in rows}) <= 4
+    assert all(r["text"] != "remembered" for r in rows)
+    assert len(audit_sample(records, n=50)) == 4 and sum(r["sampled_rows"] for r in audit_sample(records, n=50)) == 12
     scored = score_audit([{"suggested_id": "X", "correct_id": "X", "stage": "hybrid"},
                           {"suggested_id": "NONE", "correct_id": "none", "stage": "judge"},
                           {"suggested_id": "X", "correct_id": "", "stage": "hybrid"}])
@@ -313,4 +318,4 @@ def test_score_measures_another_matchers_output(indexed, tmp_path, capsys):
     assert from_cli["assigned"] == 12 and from_cli["overall_accuracy"] == result["overall_accuracy"]
     assert run("score", "--gold", str(indexed / "gold.csv"), "--predictions", str(theirs),
                "--predicted-column", "nope") == 2
-    assert "needs the columns" in capsys.readouterr().err
+    assert "no column named 'text' or 'nope'" in capsys.readouterr().err

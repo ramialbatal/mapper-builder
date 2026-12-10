@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .tabular import read_records, write_jsonl
+from .tabular import check_columns, read_records, write_jsonl
 from .util import TaxomapError, clean_text, match_key, stable_hash, unique
 
 PATH_JOIN = " > "
@@ -41,38 +41,35 @@ class FieldMapping:
 
 
 def _as_list(value: Any, sep: str) -> list[str]:
-    if value is None:
-        return []
+    """A cell holding several values: a real list, a JSON list, or text split at `sep`."""
     if isinstance(value, (list, tuple, set)):
-        items = [clean_text(v) for v in value]
+        items = list(value)
     else:
-        text = str(value).strip()
+        text = clean_text(value)
+        items = text.split(sep) if sep else [text]
         if text.startswith("[") and text.endswith("]"):
             try:
                 parsed = json.loads(text)
-                if isinstance(parsed, list):
-                    return [clean_text(v) for v in parsed if clean_text(v)]
+                items = parsed if isinstance(parsed, list) else items
             except json.JSONDecodeError:
                 pass
-        items = [clean_text(v) for v in text.split(sep)] if sep else [clean_text(text)]
-    return [item for item in items if item]
+    return [item for item in map(clean_text, items) if item]
 
 
 def _is_missing(value: Any) -> bool:
-    if value is None:
-        return True
-    if isinstance(value, float) and value != value:  # NaN from pandas
-        return True
     return clean_text(value) == ""
+
+
+def _id_text(value: Any) -> str:
+    """An id as text. A whole number that a spreadsheet or pandas turned into 12.0 is 12 again."""
+    return str(int(value)) if isinstance(value, float) and value.is_integer() else clean_text(value)
 
 
 def ingest_records(records: list[dict[str, Any]], mapping: FieldMapping) -> tuple[list[dict[str, Any]], list[str]]:
     """Normalise raw records into canonical concepts. Returns (concepts, notes)."""
     if not records:
         raise TaxomapError("The taxonomy source contains no records.")
-    available = set()
-    for record in records[:200]:
-        available.update(record.keys())
+    available = {key for record in records for key in record}
     wanted = [mapping.id, mapping.label, mapping.parent, mapping.path]
     wanted += mapping.synonyms + mapping.definition + mapping.level_cols + mapping.extra
     missing = [c for c in wanted if c and c not in available]
@@ -83,6 +80,8 @@ def ingest_records(records: list[dict[str, Any]], mapping: FieldMapping) -> tupl
         )
     if not (mapping.label or mapping.path or mapping.level_cols):
         raise TaxomapError("Tell me where the concept names are: --label-col, --path-col or --level-cols.")
+    if mapping.path and not mapping.path_sep:
+        raise TaxomapError("--path-sep cannot be empty: it is the text between two levels of a path.")
 
     notes: list[str] = []
     concepts: dict[str, dict[str, Any]] = {}
@@ -106,10 +105,11 @@ def ingest_records(records: list[dict[str, Any]], mapping: FieldMapping) -> tupl
             continue
 
         if mapping.id and not _is_missing(record.get(mapping.id)):
-            concept_id = clean_text(record[mapping.id])
+            concept_id = _id_text(record[mapping.id])
         else:
-            basis = PATH_JOIN.join(segments) if segments else label
-            concept_id = "gen-" + stable_hash(basis, length=12)
+            # The path may name only the groups above the entry, so the label is part of the identity.
+            named = segments and match_key(segments[-1]) == match_key(label)
+            concept_id = "gen-" + stable_hash(PATH_JOIN.join(segments if named else [*segments, label]), length=12)
             generated_ids += 1
 
         synonyms: list[str] = []
@@ -120,7 +120,7 @@ def ingest_records(records: list[dict[str, Any]], mapping: FieldMapping) -> tupl
         )
         parent_id = None
         if mapping.parent and not _is_missing(record.get(mapping.parent)):
-            parent_id = clean_text(record[mapping.parent])
+            parent_id = _id_text(record[mapping.parent])
         extra = {c: record.get(c) for c in mapping.extra if not _is_missing(record.get(c))}
 
         if concept_id in concepts:
@@ -238,9 +238,18 @@ def ingest_file(
     output: str | Path,
     sheet: str | None = None,
     records_path: str | None = None,
+    synonyms_file: str | Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    records = read_records(source, sheet=sheet, records_path=records_path)
-    concepts, notes = ingest_records(records, mapping)
+    """Convert a source file into taxonomy.jsonl, written once, with extra synonyms merged in first."""
+    concepts, notes = ingest_records(read_records(source, sheet=sheet, records_path=records_path), mapping)
+    if synonyms_file:
+        merged = add_synonyms(concepts, read_records(synonyms_file), mapping.synonym_sep)
+        note = (f"Added {merged['added']} synonyms to {merged['concepts']} concepts from "
+                f"{Path(synonyms_file).name} (the source file itself is unchanged).")
+        if merged["unknown_ids"]:
+            note += (f" {len(merged['unknown_ids'])} ids in that file are not in the taxonomy and were skipped, "
+                     f"e.g. {merged['unknown_ids'][:5]}.")
+        notes.append(note)
     write_jsonl(output, concepts)
     return concepts, notes
 
@@ -252,17 +261,14 @@ def add_synonyms(concepts: list[dict[str, Any]], records: list[dict[str, Any]], 
     This is how a bare list (a text file, a code table with one name per entry) gets the
     wording people actually use, without editing the official source.
     """
-    if records and (id_column not in records[0] or synonyms_column not in records[0]):
-        raise TaxomapError(
-            f"The synonyms file needs the columns '{id_column}' and '{synonyms_column}' "
-            f"(found: {list(records[0].keys())})."
-        )
+    if records:
+        check_columns("The synonyms file", records, id_column, synonyms_column)
     by_id = {str(concept["id"]): concept for concept in concepts}
     added = 0
     touched: set[str] = set()
     unknown: list[str] = []
     for record in records:
-        concept_id = clean_text(record.get(id_column))
+        concept_id = _id_text(record.get(id_column))
         if not concept_id:
             continue
         concept = by_id.get(concept_id)
@@ -270,9 +276,8 @@ def add_synonyms(concepts: list[dict[str, Any]], records: list[dict[str, Any]], 
             unknown.append(concept_id)
             continue
         known = {match_key(concept["label"])} | {match_key(s) for s in concept["synonyms"]}
-        for value in str(record.get(synonyms_column) or "").split(separator):
-            value = clean_text(value)
-            if value and match_key(value) not in known:
+        for value in _as_list(record.get(synonyms_column), separator):
+            if match_key(value) not in known:
                 concept["synonyms"].append(value)
                 known.add(match_key(value))
                 added += 1
@@ -502,11 +507,7 @@ def profile(taxonomy: Taxonomy) -> dict[str, Any]:
 
 def guess_columns(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Heuristic column-role guesses used by `taxomap.py inspect`."""
-    columns: list[str] = []
-    for record in records[:200]:
-        for key in record:
-            if key not in columns:
-                columns.append(key)
+    columns = unique(key for record in records for key in record)
     stats: dict[str, dict[str, Any]] = {}
     for column in columns:
         values = [r.get(column) for r in records if not _is_missing(r.get(column))]
@@ -537,11 +538,10 @@ def guess_columns(records: list[dict[str, Any]]) -> dict[str, Any]:
     if guesses["definition"] == guesses["label"]:
         guesses["definition"] = None
     id_col = guesses["id"]
+    id_note = None
     if id_col and total and stats[id_col]["unique"] < 0.9 * stats[id_col]["filled"]:
-        guesses["id_note"] = (
-            f"'{id_col}' repeats across rows: either rows are (concept, synonym) pairs, which "
-            "ingest merges, or this is not the id column."
-        )
+        id_note = (f"'{id_col}' repeats across rows: either rows are (concept, synonym) pairs, which "
+                   "ingest merges, or this is not the id column.")
     separators = {}
     for role in ("synonyms", "path"):
         column = guesses.get(role)
@@ -551,4 +551,4 @@ def guess_columns(records: list[dict[str, Any]]) -> dict[str, Any]:
                 if sep in sample:
                     separators[role] = sep
                     break
-    return {"rows": total, "columns": stats, "guesses": guesses, "separators": separators}
+    return {"rows": total, "columns": stats, "guesses": guesses, "id_note": id_note, "separators": separators}

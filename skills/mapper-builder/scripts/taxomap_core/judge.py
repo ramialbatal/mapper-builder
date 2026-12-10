@@ -20,14 +20,16 @@ import random
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 from .cache import Cache
-from .http import post_json
+from .http import ApiError, bearer, post_json
 from .util import TaxomapError, get_secret, log, require, stable_hash
 
 RELATIONS = ["exact", "close", "broader", "narrower", "none"]
 CONFIDENCES = ["high", "medium", "low"]
+REJECTED_REQUEST = {400, 413, 422}  # the provider refused one request; the others may still go through
 REFUSAL_FALLBACK_MODELS = {
     "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
 }
@@ -111,59 +113,79 @@ def user_prompt(text: str, context: str | None, candidates: list[dict[str, Any]]
     return "\n\n".join(parts)
 
 
+class JudgeAnswerError(ValueError):
+    """The judge answered, but not with something usable (asked again once)."""
+
+
+class JudgeCutOff(JudgeAnswerError):
+    """The answer hit the token limit: asking again would give the same result."""
+
+
+class JudgeRefusal(Exception):
+    pass
+
+
 def parse_answer(raw: str, keys: list[str]) -> dict[str, Any]:
-    """Validate a judge answer (also used for answers written by a host agent)."""
-    text = raw.strip()
-    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL)
-    if fenced:
-        text = fenced.group(1)
-    elif not text.startswith("{"):
-        brace = re.search(r"\{.*\}", text, flags=re.DOTALL)
-        if brace:
-            text = brace.group(0)
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"judge answer is not JSON: {raw[:200]!r}") from exc
-    return validate_answer(data, keys)
+    """The first JSON object in a model's reply that is a valid answer (prose and thinking around it are ignored)."""
+    decoder = json.JSONDecoder()
+    problem: JudgeAnswerError | None = None
+    for found in re.finditer(r"\{", raw):
+        try:
+            return validate_answer(decoder.raw_decode(raw, found.start())[0], keys)
+        except json.JSONDecodeError:
+            continue
+        except JudgeAnswerError as exc:
+            problem = problem or exc
+    raise problem or JudgeAnswerError(f"judge answer is not JSON: {raw[:200]!r}")
 
 
 def validate_answer(data: Any, keys: list[str]) -> dict[str, Any]:
+    """Check an answer (also one written by a host agent) against the candidate keys."""
     if not isinstance(data, dict):
-        raise ValueError("judge answer must be a JSON object")
-    choice = str(data.get("choice", "")).strip()
-    if choice.upper() == "NONE":
-        choice = "NONE"
-    if choice not in keys and choice != "NONE":
-        raise ValueError(f"choice {choice!r} is not one of the candidate keys or NONE")
-    confidence = str(data.get("confidence", "low")).strip().lower()
+        raise JudgeAnswerError("judge answer must be a JSON object")
+    choice = data.get("choice")
+    if not isinstance(choice, str) or choice.strip().upper() not in {*keys, "NONE"}:
+        raise JudgeAnswerError(f"choice {choice!r} is not one of the candidate keys or NONE")
+    choice = choice.strip().upper()
+    confidence = str(data.get("confidence") or "low").strip().lower()
     if confidence not in CONFIDENCES:
         confidence = "low"
-    relation = str(data.get("relation", "")).strip().lower()
+    relation = str(data.get("relation") or "").strip().lower()
     if choice == "NONE":
         relation = "none"
-    elif relation not in RELATIONS or relation == "none":
+    elif relation == "none":
+        raise JudgeAnswerError(f"choice {choice} with relation 'none' contradicts itself")
+    elif relation not in RELATIONS:
         relation = "close"
-    return {
-        "choice": choice,
-        "relation": relation,
-        "confidence": confidence,
-        "rationale": str(data.get("rationale", "")).strip(),
-    }
+    return {"choice": choice, "relation": relation, "confidence": confidence,
+            "rationale": str(data.get("rationale") or "").strip()}
 
 
 def keyed_candidates(task: dict[str, Any], vote: int = 0, shuffle: bool = True) -> list[dict[str, Any]]:
     """Assign keys C1..Cn to a task's candidates in a deterministic, shuffled order.
 
     LLMs favour options by position; shuffling stops the judge from simply
-    echoing the retrieval ranking. The seed depends only on the task, so the
-    same task always gets the same keys (needed to read agent answers back).
+    echoing the retrieval ranking. The seed depends only on the task and the
+    vote, so asking again shows the same order.
     """
     candidates = list(task["candidates"])
     if shuffle:
         seed = int(stable_hash(task["text"], task.get("context"), vote), 16)
         random.Random(seed).shuffle(candidates)
     return [{**c, "key": f"C{i + 1}"} for i, c in enumerate(candidates)]
+
+
+def verdict(answer: dict[str, Any], keyed: list[dict[str, Any]]) -> dict[str, Any]:
+    """A validated answer as a decision: the answer key mapped back to its concept id."""
+    concept_id = None
+    if answer["choice"] != "NONE":
+        concept_id = next(c["id"] for c in keyed if c["key"] == answer["choice"])
+    return {"status": "ok", "concept_id": concept_id, "relation": answer["relation"],
+            "confidence": answer["confidence"], "rationale": answer["rationale"]}
+
+
+def _failed(status: str, rationale: str) -> dict[str, Any]:
+    return {"status": status, "concept_id": None, "relation": "none", "confidence": "low", "rationale": rationale}
 
 
 class Judge:
@@ -175,90 +197,130 @@ class Judge:
         self.system = system_prompt(taxonomy_name, cfg.get("guidance"))
         self.calls = 0
         self.cache_hits = 0
-        self.usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
+        self.usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0}
         self._lock = threading.Lock()
-        self._namespace = "judge:" + stable_hash(cfg.get("provider"), cfg.get("model"), cfg.get("effort"), self.system)
 
     def _ask(self, system: str, user: str, schema: dict[str, Any]) -> str:
         raise NotImplementedError
+
+    def _cache_scope(self) -> list[Any]:
+        """What an answer depends on besides the prompt itself.
+
+        Settings left at their default add nothing, so answers cached by earlier versions stay valid.
+        """
+        cfg = self.cfg
+        scope = [cfg.get("provider"), cfg.get("model"), cfg.get("effort"), self.system]
+        scope += [cfg[key] for key in ("base_url", "extra_body") if cfg.get(key)]
+        if (cfg.get("structured_output") or "json_schema") != "json_schema":
+            scope.append(cfg["structured_output"])
+        return scope
 
     def _add_usage(self, **counts: int) -> None:
         with self._lock:
             for key, value in counts.items():
                 self.usage[key] = self.usage.get(key, 0) + int(value or 0)
 
+    def _read_chat_completion(self, response: Any) -> str:
+        """The text of an OpenAI-style chat completion."""
+        usage = response.get("usage") or {}
+        self._add_usage(input_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0))
+        try:
+            choice = response["choices"][0]
+            message = choice["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise JudgeAnswerError("response has no choices[0].message") from exc
+        if message.get("refusal"):
+            raise JudgeRefusal("refusal")
+        if choice.get("finish_reason") == "length":
+            raise JudgeCutOff("answer was cut off at the token limit; raise judge.max_tokens")
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        if not content:
+            raise JudgeAnswerError("empty answer")
+        return content
+
     def decide(self, task: dict[str, Any]) -> dict[str, Any]:
-        """task: {"text", "context", "candidates": [{id,label,path,synonyms,definition}]}"""
-        votes = max(1, int(self.cfg.get("votes") or 1))
-        answers = [self._one_vote(task, vote) for vote in range(votes)]
-        first = answers[0]
-        if first["status"] != "ok":
-            return first
-        picks = {a["concept_id"] for a in answers if a["status"] == "ok"}
-        if len(picks) > 1:
-            # The answer changed when only the candidate order changed: not trustworthy.
-            first = dict(first)
-            first["confidence"] = "low"
-            first["flags"] = ["judge_votes_disagree"]
+        """task: {"text", "context", "candidates": [{id,label,path,synonyms,definition}]}
+
+        With votes > 1 the question is asked again with the candidates in another order. The
+        first answer is the answer; the others only confirm it or mark it as not trustworthy.
+        """
+        first: dict[str, Any] | None = None
+        asked: set[tuple[str, ...]] = set()
+        for vote in range(max(1, int(self.cfg.get("votes") or 1))):
+            keyed = keyed_candidates(task, vote, bool(self.cfg.get("shuffle", True)) or vote > 0)
+            order = tuple(c["id"] for c in keyed)
+            if order in asked:
+                continue  # the same question in the same order says nothing new
+            asked.add(order)
+            answer = self._one_vote(task, keyed)
+            if first is None:
+                first = answer
+                if answer["status"] != "ok":
+                    break
+            elif answer["status"] != "ok" or answer["concept_id"] != first["concept_id"]:
+                # The answer changed (or failed) when only the candidate order changed: not trustworthy.
+                first = {**first, "confidence": "low", "flags": ["judge_votes_disagree"]}
+                break
+        assert first is not None
         return first
 
-    def _one_vote(self, task: dict[str, Any], vote: int) -> dict[str, Any]:
-        keyed = keyed_candidates(task, vote, bool(self.cfg.get("shuffle", True)))
+    def _one_vote(self, task: dict[str, Any], keyed: list[dict[str, Any]]) -> dict[str, Any]:
         keys = [c["key"] for c in keyed]
-        schema = build_schema(keys)
         user = user_prompt(task["text"], task.get("context"), keyed)
+        namespace = "judge:" + stable_hash(*self._cache_scope())
         cache_key = stable_hash(user, length=32)
-
-        cached = self.cache.get_json(self._namespace, cache_key) if self.cache else None
-        if cached is not None:
+        answer = self.cache.get_json(namespace, cache_key) if self.cache else None
+        if answer is not None:
             with self._lock:
                 self.cache_hits += 1
-            answer = cached
-        else:
-            answer = None
-            error = ""
-            for _attempt in range(2):
-                try:
-                    raw = self._ask(self.system, user, schema)
-                    with self._lock:
-                        self.calls += 1
-                    answer = parse_answer(raw, keys)
-                    break
-                except JudgeRefusal as exc:
-                    return {"status": "refused", "concept_id": None, "relation": "none", "confidence": "low",
-                            "rationale": f"The model declined to answer ({exc})."}
-                except ValueError as exc:
-                    error = str(exc)
-            if answer is None:
-                return {"status": "error", "concept_id": None, "relation": "none", "confidence": "low",
-                        "rationale": f"Judge returned an unusable answer: {error}"}
-            if self.cache:
-                self.cache.put_json(self._namespace, cache_key, answer)
-
+            return verdict(answer, keyed)
+        error = ""
+        for _attempt in range(2):
+            try:
+                with self._lock:
+                    self.calls += 1
+                answer = parse_answer(self._ask(self.system, user, build_schema(keys)), keys)
+                break
+            except JudgeRefusal as exc:
+                return _failed("refused", f"The model declined to answer ({exc}).")
+            except JudgeCutOff as exc:
+                return _failed("error", f"Judge returned an unusable answer: {exc}")
+            except JudgeAnswerError as exc:
+                error = str(exc)
+            except ApiError as exc:
+                if exc.status not in REJECTED_REQUEST:
+                    raise
+                # The provider refused this one request (usually a text that is too long); the
+                # other texts can still be judged.
+                return {**_failed("error", f"The judge API rejected this request: {str(exc).splitlines()[-1]}"),
+                        "rejected": True}
+        if answer is None:
+            return _failed("error", f"Judge returned an unusable answer: {error}")
+        if self.cache:
+            self.cache.put_json(namespace, cache_key, answer)
         return verdict(answer, keyed)
 
     def decide_many(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not tasks:
-            return []
-        workers = max(1, int(self.cfg.get("concurrency") or 4))
         done = 0
-        results: list[dict[str, Any] | None] = [None] * len(tasks)
 
-        def work(index: int) -> None:
+        def work(task: dict[str, Any]) -> dict[str, Any]:
             nonlocal done
-            results[index] = self.decide(tasks[index])
+            result = self.decide(task)
             with self._lock:
                 done += 1
                 if done % 25 == 0 or done == len(tasks):
                     log(f"  judged {done}/{len(tasks)}")
+            return result
 
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(work, range(len(tasks))))
-        return [r for r in results if r is not None]
-
-
-class JudgeRefusal(Exception):
-    pass
+        with ThreadPoolExecutor(max_workers=max(1, int(self.cfg.get("concurrency") or 4))) as pool:
+            results = list(pool.map(work, tasks))
+        rejected = [r["rationale"] for r in results if r.pop("rejected", False)]
+        if rejected and len(rejected) == len(tasks):
+            log(f"Warning: the judge API rejected every request, so no row was judged. {rejected[0]}")
+        return results
 
 
 class AnthropicJudge(Judge):
@@ -287,12 +349,14 @@ class AnthropicJudge(Judge):
         params: dict[str, Any] = {
             "model": self.cfg["model"],
             "max_tokens": int(self.cfg.get("max_tokens") or 2000),
-            # The instructions are identical for every string, so mark them cacheable.
+            # The instructions are identical for every string, so mark them cacheable (the API caches
+            # them once they are long enough, for instance with project guidance).
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "messages": [{"role": "user", "content": user}],
             "output_config": output_config,
         }
-        params.update(self.cfg.get("extra_body") or {})
+        if self.cfg.get("extra_body"):
+            params["extra_body"] = self.cfg["extra_body"]
         try:
             response = self._create(params)
         except anthropic.AuthenticationError as exc:
@@ -303,14 +367,14 @@ class AnthropicJudge(Judge):
         except anthropic.NotFoundError as exc:
             raise TaxomapError(f"Claude judge: model {self.cfg['model']!r} was not found for this account.") from exc
         except anthropic.BadRequestError as exc:
-            raise TaxomapError(
-                f"Claude judge: the API rejected the request: {exc.message}\n"
-                "If the message mentions 'effort', set judge.effort to null for this model."
+            raise ApiError(
+                "Claude judge: the API rejected the request. If the message mentions 'effort', set "
+                f"judge.effort to null for this model.\nProvider said: {exc.message}", status=exc.status_code,
             ) from exc
         except anthropic.RateLimitError as exc:
             raise TaxomapError("Claude judge: still rate limited after retries; lower judge.concurrency.") from exc
         except anthropic.APIStatusError as exc:
-            raise TaxomapError(f"Claude judge: API error {exc.status_code}: {exc.message}") from exc
+            raise ApiError(f"Claude judge: API error {exc.status_code}: {exc.message}", status=exc.status_code) from exc
         except anthropic.APIConnectionError as exc:
             raise TaxomapError("Claude judge: could not reach the Anthropic API (network/proxy).") from exc
 
@@ -319,16 +383,17 @@ class AnthropicJudge(Judge):
             input_tokens=getattr(usage, "input_tokens", 0),
             output_tokens=getattr(usage, "output_tokens", 0),
             cache_read_input_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+            cache_creation_input_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
         )
         if response.stop_reason == "refusal":
             details = getattr(response, "stop_details", None)
             raise JudgeRefusal(getattr(details, "category", None) or "refusal")
         if response.stop_reason == "max_tokens":
-            raise ValueError("answer was cut off at max_tokens; raise judge.max_tokens")
+            raise JudgeCutOff("answer was cut off at the token limit; raise judge.max_tokens")
         for block in response.content:
             if block.type == "text":
                 return block.text
-        raise ValueError("response contained no text block")
+        raise JudgeAnswerError("response contained no text block")
 
     def _create(self, params: dict[str, Any]) -> Any:
         if self._fallback:
@@ -370,26 +435,9 @@ class OpenAICompatibleJudge(Judge):
                 + ", ".join(schema["properties"]["choice"]["enum"]) + "."
             )
         payload.update(self.cfg.get("extra_body") or {})
-        headers = {}
-        key = get_secret(self.cfg.get("api_key_env"), "the judge API", required=False)
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+        headers = bearer(get_secret(self.cfg.get("api_key_env"), "the judge API", required=False))
         url = self.cfg["base_url"].rstrip("/") + "/chat/completions"
-        response = post_json(url, payload, headers, timeout=self.cfg.get("timeout") or 180)
-        usage = response.get("usage") or {}
-        self._add_usage(input_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0))
-        try:
-            message = response["choices"][0]["message"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise ValueError("response has no choices[0].message") from exc
-        if message.get("refusal"):
-            raise JudgeRefusal("refusal")
-        content = message.get("content")
-        if isinstance(content, list):
-            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-        if not content:
-            raise ValueError("empty answer")
-        return content
+        return self._read_chat_completion(post_json(url, payload, headers, timeout=self.cfg.get("timeout") or 180))
 
 
 class LlamaCppJudge(Judge):
@@ -411,8 +459,6 @@ class LlamaCppJudge(Judge):
             cfg["model"], cfg["file"] = self.DEFAULT_MODEL, cfg.get("file") or self.DEFAULT_FILE
         super().__init__(cfg, taxonomy_name, cache)
         self.system = self.system + self.SHORT
-        self._namespace = "judge:" + stable_hash("llama-cpp", cfg.get("model"), cfg.get("file"),
-                                                 cfg.get("model_path"), self.system)
         llama_cpp = require("llama_cpp", "llama-cpp-python", "the default local judge")
         kwargs: dict[str, Any] = {"n_ctx": int(cfg.get("context_size") or 8192), "verbose": False,
                                   "n_threads": int(cfg.get("threads") or os.cpu_count() or 4)}
@@ -429,35 +475,32 @@ class LlamaCppJudge(Judge):
                                    "uv pip install huggingface-hub") from exc
         self._one_at_a_time = threading.Lock()
 
+    def _cache_scope(self) -> list[Any]:
+        cfg = self.cfg  # the model file by name, so a moved project folder keeps its cached answers
+        return ["llama-cpp", cfg.get("model"), cfg.get("file"), Path(cfg["model_path"]).name if cfg.get("model_path")
+                else None, self.system]
+
     def _ask(self, system: str, user: str, schema: dict[str, Any]) -> str:
         with self._one_at_a_time:
-            response = self._llm.create_chat_completion(
-                messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                response_format={"type": "json_object", "schema": schema},
-                temperature=0, max_tokens=int(self.cfg.get("max_tokens") or 4000),
-            )
-        usage = response.get("usage") or {}
-        self._add_usage(input_tokens=usage.get("prompt_tokens", 0), output_tokens=usage.get("completion_tokens", 0))
-        choice = response["choices"][0]
-        if choice.get("finish_reason") == "length":
-            raise ValueError("answer was cut off at max_tokens; raise judge.max_tokens")
-        content = choice["message"].get("content")
-        if not content:
-            raise ValueError("empty answer")
-        return content
+            try:
+                response = self._llm.create_chat_completion(
+                    messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+                    response_format={"type": "json_object", "schema": schema},
+                    temperature=0, max_tokens=int(self.cfg.get("max_tokens") or 4000),
+                )
+            except ValueError as exc:  # llama-cpp's way of saying the prompt does not fit the context window
+                raise JudgeCutOff(f"{exc} (shorten the candidates with judge.top_n, or raise judge.context_size)") from exc
+        return self._read_chat_completion(response)
 
 
-def make_judge(cfg: dict[str, Any], taxonomy_name: str | None, cache: Cache | None) -> Judge | None:
-    provider = cfg.get("provider")
-    if provider == "llama-cpp":
-        return LlamaCppJudge(cfg, taxonomy_name, cache)
-    if provider == "anthropic":
-        return AnthropicJudge(cfg, taxonomy_name, cache)
-    if provider == "openai-compatible":
-        return OpenAICompatibleJudge(cfg, taxonomy_name, cache)
-    if provider == "agent":
-        return None  # handled by the pipeline through task/decision files
-    raise TaxomapError(f"Unknown judge provider: {provider!r}")
+_JUDGES = {"llama-cpp": LlamaCppJudge, "anthropic": AnthropicJudge, "openai-compatible": OpenAICompatibleJudge}
+
+
+def make_judge(cfg: dict[str, Any], taxonomy_name: str | None, cache: Cache | None) -> Judge:
+    """A judge that calls a model. The `agent` judge has none: the pipeline hands its tasks over in files."""
+    if cfg.get("provider") not in _JUDGES:
+        raise TaxomapError(f"No judge model for provider {cfg.get('provider')!r}.")
+    return _JUDGES[cfg["provider"]](cfg, taxonomy_name, cache)
 
 
 # --------------------------------------------------------------------------- #
@@ -465,17 +508,10 @@ def make_judge(cfg: dict[str, Any], taxonomy_name: str | None, cache: Cache | No
 # --------------------------------------------------------------------------- #
 
 
-def verdict(answer: dict[str, Any], keyed: list[dict[str, Any]]) -> dict[str, Any]:
-    """A validated answer as a decision: the answer key mapped back to its concept id."""
-    concept_id = None
-    if answer["choice"] != "NONE":
-        concept_id = next(c["id"] for c in keyed if c["key"] == answer["choice"])
-    return {"status": "ok", "concept_id": concept_id, "relation": answer["relation"],
-            "confidence": answer["confidence"], "rationale": answer["rationale"]}
-
-
 def task_id(text: str, context: str | None, candidate_ids: list[str]) -> str:
-    return stable_hash(text, context or "", sorted(candidate_ids), length=16)
+    """Identifies a question as it was shown. The ids are in key order (C1, C2, ...), so an answer
+    key can never be read against another order of the same candidates."""
+    return stable_hash(text, context or "", candidate_ids, length=16)
 
 
 def agent_instructions(taxonomy_name: str | None, guidance: str | None) -> str:

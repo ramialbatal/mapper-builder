@@ -63,7 +63,7 @@ decision:
   accept_threshold: null
   reject_threshold: null
   min_margin: null
-  without_examples: estimate  # before tune: estimate (accept clear agreements, marked) | review (accept none)
+  without_examples: estimate  # before tune: estimate (clear agreements are confident, marked) | review (none is)
   estimate_min_gap: null      # null = the lead measured for the default models
   unsure: keep                # keep (best guess and score kept, marked unsure) | discard (no guess written)
 

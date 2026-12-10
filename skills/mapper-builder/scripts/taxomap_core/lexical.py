@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from .tabular import read_records
-from .util import keyword_tokens, match_key
+from .util import clean_text, keyword_tokens, match_key
 
 
 class BM25:
@@ -94,7 +94,9 @@ def reciprocal_rank_fusion(rankings: list[list[str]], k: int = 60, depth: int | 
     return sorted(fused.items(), key=lambda pair: -pair[1])
 
 
-NONE_TOKENS = {"", "none", "nil", "null", "n/a", "na", "no_match", "no match", "-"}
+# How a reviewer writes "the list has no entry for this". Kept short on purpose: "NA" or "1"
+# can be real ids (a country code, a row number), so they are never read as a verdict.
+NONE_TOKENS = {"", "none", "null", "n/a", "no_match", "no match", "-"}
 
 
 def is_none(value: Any) -> bool:
@@ -102,11 +104,26 @@ def is_none(value: Any) -> bool:
 
 
 # A reviewer's way of saying "the suggestion is right".
-OK_TOKENS = {"ok", "y", "yes", "correct", "true", "1"}
+OK_TOKENS = {"ok", "y", "yes", "correct", "true"}
 
 
 def is_ok(value: Any) -> bool:
     return str(value).strip().casefold() in OK_TOKENS
+
+
+def alias_rows(path: Path | None) -> list[dict[str, str]]:
+    """The rows of an aliases file: text, context ("" = any), concept_id ("NONE" = no entry), note.
+
+    A row without a text or without a decision is skipped: an empty cell is not a decision.
+    """
+    rows = []
+    for record in read_records(path) if path and path.is_file() else []:
+        text = clean_text(record.get("text"))
+        target = clean_text(record.get("concept_id", record.get("expected_id")))
+        if text and target:
+            rows.append({"text": text, "context": clean_text(record.get("context")),
+                         "concept_id": "NONE" if is_none(target) else target, "note": clean_text(record.get("note"))})
+    return rows
 
 
 class Aliases:
@@ -118,25 +135,24 @@ class Aliases:
     (optional). A row with an empty context applies to the text wherever it
     appears; a row with a context applies only to that text in that context, and
     wins over the general row. That is what keeps "PM" in the PMO apart from
-    "PM" in a product team.
+    "PM" in a product team. Rows that point at an id outside `known_ids` are
+    ignored and listed in `unknown`.
     """
 
-    def __init__(self, path: Path | None, strip_accents: bool = True):
+    def __init__(self, path: Path | None, strip_accents: bool = True, known_ids: set[str] | None = None):
         self.strip_accents = strip_accents
         self.table: dict[str, str | None] = {}
         self.by_context: dict[tuple[str, str], str | None] = {}
-        if path and path.is_file():
-            for record in read_records(path):
-                text = record.get("text")
-                target = record.get("concept_id", record.get("expected_id"))
-                if text is None or str(text).strip() == "":
-                    continue
-                value = None if is_none(target) else str(target).strip()
-                context = record.get("context")
-                if context is not None and str(context).strip():
-                    self.by_context[(match_key(text, strip_accents), match_key(context, strip_accents))] = value
-                else:
-                    self.table[match_key(text, strip_accents)] = value
+        unknown: set[str] = set()
+        for row in alias_rows(path):
+            target = None if row["concept_id"] == "NONE" else row["concept_id"]
+            if target is not None and known_ids is not None and target not in known_ids:
+                unknown.add(target)
+            elif row["context"]:
+                self.by_context[(match_key(row["text"], strip_accents), match_key(row["context"], strip_accents))] = target
+            else:
+                self.table[match_key(row["text"], strip_accents)] = target
+        self.unknown = sorted(unknown)
 
     def __len__(self) -> int:
         return len(self.table) + len(self.by_context)
@@ -152,7 +168,45 @@ class Aliases:
             return True, self.table[key], False
         return False, None, False
 
-    def validate(self, known_ids: set[str]) -> list[str]:
-        targets = set(self.table.values()) | set(self.by_context.values())
-        return sorted({target for target in targets if target and target not in known_ids})
 
+def learn(rows: list[dict[str, str]], decisions: list[tuple[str, str, str]], by_context: bool = False,
+          note: str = "reviewed") -> dict[str, Any]:
+    """Merge reviewed decisions (text, context, concept id or "NONE") into the rows of an aliases file.
+
+    One text with one answer becomes a text-wide alias. One text with several answers is told
+    apart by its context, so each answer is remembered for its own context only: a text-wide
+    alias would repeat one of them everywhere.
+    """
+    general = {match_key(r["text"]): r for r in rows if not r["context"]}
+    specific = {(match_key(r["text"]), match_key(r["context"])): r for r in rows if r["context"]}
+    by_text: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for text, context, target in decisions:
+        by_text[match_key(text)].append((text, context, target))
+    added = updated = 0
+    split: list[str] = []
+    problems: list[str] = []
+
+    def remember(table: dict[Any, dict[str, str]], key: Any, text: str, context: str, target: str) -> None:
+        nonlocal added, updated
+        added += key not in table
+        updated += key in table and table[key]["concept_id"] != target
+        table[key] = {"text": text, "context": context, "concept_id": target, "note": note}
+
+    for key, group in by_text.items():
+        with_context = [row for row in group if row[1]]
+        contradicts_memory = key in general and any(target != general[key]["concept_id"] for _, _, target in with_context)
+        per_context = bool(with_context) and (by_context or len({target for _, _, target in group}) > 1
+                                              or contradicts_memory)
+        if per_context and not by_context:
+            split.append(group[0][0])
+        text_wide = {target for _, context, target in group if not (per_context and context)}
+        if len(text_wide) > 1:
+            problems.append(f"'{group[0][0]}': conflicting decisions {sorted(text_wide)} with no context to tell "
+                            "them apart; kept the last one")
+        for text, context, target in group:
+            if per_context and context:
+                remember(specific, (key, match_key(context)), text, context, target)
+            else:
+                remember(general, key, text, "", target)
+    return {"rows": [*general.values(), *specific.values()], "added": added, "updated": updated,
+            "context_specific": len(specific), "split_by_context": split, "problems": problems}

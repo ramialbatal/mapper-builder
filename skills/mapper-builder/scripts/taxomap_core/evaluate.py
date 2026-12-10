@@ -24,43 +24,54 @@ import numpy as np
 
 from .engine import Mapper, Query
 from .lexical import is_none, is_ok
-from .tabular import read_records
+from .tabular import check_columns, read_records
 from .util import TaxomapError, clean_text, file_hash, match_key
 
 RECALL_KS = (1, 3, 5, 10, 20, 50)
 LADDER = ("similarity", "hybrid", "rerank", "judge")
 TRACE_KEY = {"similarity": "dense", "hybrid": "hybrid", "rerank": "rerank"}
+UNSCORED = {"alias", "exact", "empty"}  # stages that answer without a score
+JUDGE_LEVELS = ("high", "medium", "low")
+
+
+def is_right(expected: set[str], predicted: str | None) -> bool:
+    """One rule everywhere: an expected id, or no id when the gold says NONE."""
+    return predicted in expected if expected else predicted is None
+
+
+def expected_text(expected: set[str]) -> str:
+    return "|".join(sorted(expected)) or "NONE"
+
+
+def _queries(gold: list[dict[str, Any]]) -> list[Query]:
+    return [Query(g["text"], g["context"]) for g in gold]
 
 
 def load_gold(path: str | Path, text_col: str = "text", expected_col: str = "expected_id",
               context_col: str | None = None) -> list[dict[str, Any]]:
     records = read_records(path)
-    if not records:
-        raise TaxomapError(f"Gold file {path} is empty.")
-    if text_col not in records[0] or expected_col not in records[0]:
-        raise TaxomapError(
-            f"Gold file {path} needs columns '{text_col}' and '{expected_col}'. "
-            f"Found: {list(records[0].keys())}"
-        )
+    check_columns(path, records, text_col, expected_col, context_col)
     if context_col is None and "context" in records[0]:
         context_col = "context"
-    gold = []
-    skipped = 0
+    labeled: dict[tuple[str, str | None], set[str]] = {}
     for record in records:
         text = clean_text(record.get(text_col))
         raw = record.get(expected_col)
-        if not text or raw is None or str(raw).strip() == "":
-            skipped += 1  # unlabeled rows are ignored, never guessed
-            continue
-        expected = set() if is_none(raw) else {part.strip() for part in str(raw).split("|") if part.strip()}
-        gold.append({
-            "text": text,
-            "context": clean_text(record.get(context_col)) or None if context_col else None,
-            "expected": expected,
-        })
-    if not gold:
+        parts = raw if isinstance(raw, list) else str("" if raw is None else raw).split("|")
+        parts = [str(part).strip() for part in parts if str(part).strip()]
+        if not text or not parts:
+            continue  # unlabeled rows are ignored, never guessed
+        none = [part for part in parts if is_none(part)]
+        if none and len(parts) > 1:
+            raise TaxomapError(f"Gold file {path}: '{text}' is labeled both NONE and with an id ({raw}).")
+        key = (text, clean_text(record.get(context_col)) or None if context_col else None)
+        expected = set() if none else set(parts)
+        if labeled.setdefault(key, expected) != expected:
+            raise TaxomapError(f"Gold file {path}: '{text}' appears twice with different labels "
+                               f"({expected_text(labeled[key])} and {expected_text(expected)}).")
+    if not labeled:
         raise TaxomapError(f"Gold file {path} has no labeled rows (column '{expected_col}' is empty everywhere).")
-    return gold
+    return [{"text": text, "context": context, "expected": expected} for (text, context), expected in labeled.items()]
 
 
 def check_gold_ids(gold: list[dict[str, Any]], known_ids: set[str]) -> list[str]:
@@ -87,34 +98,32 @@ def audit_sample(records: list[dict[str, Any]], n: int = 60, decision: str = "ma
     """Random rows of one decision from a run's mappings.jsonl, for a person to check.
 
     Rows answered from the aliases file are left out: a person already decided those.
-    Rows are drawn at random and a repeated string is listed once, so a string that occurs
-    often is more likely to be drawn: the checked share then estimates the error rate over
-    rows, which is what reaches the downstream system.
+    `n` rows are drawn at random; a text drawn several times is listed once with the
+    number of draws in `sampled_rows`, which `score_audit` uses as its weight. The checked
+    share then estimates the error rate over rows, which is what reaches the downstream system.
     """
     pool = [r for r in records if r.get("decision") == decision and r.get("stage") != "alias"]
     random.Random(seed).shuffle(pool)
-    seen: set[tuple[str, str]] = set()
-    rows = []
-    for record in pool:
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in pool[:n]:
         key = (record.get("text") or "", record.get("context") or "")
-        if key in seen:
-            continue
-        seen.add(key)
         match = record.get("match") or {}
-        rows.append({
-            "text": key[0], "context": key[1],
+        row = rows.setdefault(key, {
+            "text": key[0], "context": key[1], "sampled_rows": 0,
             "suggested_id": match.get("id") or ("NONE" if decision == "no_match" else ""),
             "suggested_label": match.get("label") or "", "suggested_path": match.get("path") or "",
             "stage": record.get("stage"), "score": record.get("score"), "rationale": record.get("rationale") or "",
             "correct_id": "",
         })
-        if len(rows) >= n:
-            break
-    return rows
+        row["sampled_rows"] += 1
+    return list(rows.values())
 
 
 def score_audit(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Precision of the checked rows, with its 95% interval. `correct_id` holds ok, an id or NONE."""
+    """Precision of the checked rows, with its 95% interval. `correct_id` holds ok, an id or NONE.
+
+    A line counts `sampled_rows` times (1 when the column is missing).
+    """
     checked = right = 0
     by_stage: dict[str, list[int]] = {}
     wrong: list[dict[str, Any]] = []
@@ -123,13 +132,13 @@ def score_audit(records: list[dict[str, Any]]) -> dict[str, Any]:
         if not verdict:
             continue
         suggested = str(record.get("suggested_id") or "").strip()
-        agrees = is_ok(verdict) or verdict == suggested \
-            or (is_none(verdict) and is_none(suggested))
-        checked += 1
-        right += int(agrees)
+        agrees = verdict == suggested or is_ok(verdict) or (is_none(verdict) and is_none(suggested))
+        weight = int(record.get("sampled_rows") or 1)
+        checked += weight
+        right += weight * agrees
         bucket = by_stage.setdefault(str(record.get("stage") or ""), [0, 0])
-        bucket[0] += int(agrees)
-        bucket[1] += 1
+        bucket[0] += weight * agrees
+        bucket[1] += weight
         if not agrees:
             wrong.append({"text": record.get("text"), "suggested_id": suggested, "correct_id": verdict})
     low, high = wilson_interval(right, checked)
@@ -153,17 +162,16 @@ def score_predictions(gold: list[dict[str, Any]], predictions: dict[tuple[str, s
             continue
         found += 1
         predicted = predictions[key]
+        ok = is_right(g["expected"], predicted)
         if predicted is None:
-            ok = not g["expected"]
             none_right += int(ok)
         else:
-            ok = predicted in g["expected"]
             assigned += 1
             assigned_right += int(ok)
         right += int(ok)
         if not ok:
             errors.append({"text": g["text"], "context": g["context"],
-                           "expected_id": "|".join(sorted(g["expected"])) or "NONE", "predicted_id": predicted or "NONE"})
+                           "expected_id": expected_text(g["expected"]), "predicted_id": predicted or "NONE"})
     low, high = wilson_interval(assigned_right, assigned)
     return {
         "gold_rows": len(gold), "found_in_predictions": found, "assigned": assigned,
@@ -185,20 +193,16 @@ def _stage_ranking(result: dict[str, Any], stage: str) -> list[str] | None:
     return result["trace"].get(TRACE_KEY[stage])
 
 
-def evaluate(mapper: Mapper, gold: list[dict[str, Any]], run_dir: Path | None = None) -> dict[str, Any]:
-    results = mapper.map([Query(g["text"], g["context"]) for g in gold], run_dir)
-    taxonomy = mapper.taxonomy
-    in_tax = [(g, r) for g, r in zip(gold, results) if g["expected"]]
-    out_tax = [(g, r) for g, r in zip(gold, results) if not g["expected"]]
-
-    # Ladder: what accuracy would the pipeline have if it stopped after each stage?
+def _ladder(mapper: Mapper, pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    """Accuracy the pipeline would have if it stopped after each stage, on examples that have a concept."""
     stages: dict[str, dict[str, Any]] = {}
     previous: dict[int, list[str]] = {}
+    n = len(pairs)
     for stage in LADDER:
-        ran = False
+        ran = False  # a stage that no example reached is left out of the table
         hits = Counter()
         reciprocal = 0.0
-        for index, (g, r) in enumerate(in_tax):
+        for index, (g, r) in enumerate(pairs):
             ranking = _stage_ranking(r, stage)
             if ranking is None:
                 ranking = previous.get(index)  # stage skipped for this item: carry the earlier ranking
@@ -210,78 +214,64 @@ def evaluate(mapper: Mapper, gold: list[dict[str, Any]], run_dir: Path | None = 
             position = next((p for p, cid in enumerate(ranking, start=1) if cid in g["expected"]), None)
             if position is not None:
                 reciprocal += 1.0 / position
-                for k in RECALL_KS:
-                    if position <= k:
-                        hits[k] += 1
-        if not ran or not in_tax:
+                hits.update(k for k in RECALL_KS if position <= k)
+        if not ran:
             continue
-        n = len(in_tax)
         entry: dict[str, Any] = {"accuracy@1": hits[1] / n}
         if stage != "judge":
-            top_k = int(mapper.config["retrieval"]["top_k"])
-            limit = int(mapper.config["rerank"]["top_n"]) if stage == "rerank" else top_k
-            for k in RECALL_KS[1:]:
-                if k <= limit:
-                    entry[f"recall@{k}"] = hits[k] / n
+            limit = int(mapper.config["rerank"]["top_n"] if stage == "rerank" else mapper.config["retrieval"]["top_k"])
+            entry.update({f"recall@{k}": hits[k] / n for k in RECALL_KS[1:] if k <= limit})
             entry["mrr"] = reciprocal / n
         stages[stage] = entry
+    return stages
 
-    # Final decisions.
+
+def _error_type(taxonomy: Any, expected: set[str], predicted: str | None) -> str:
+    if not expected:
+        return "should_be_none"
+    if predicted is None:
+        return "missed_as_none"
+    found = {taxonomy.relation(predicted, e) for e in expected}
+    return next((name for name in ("ancestor", "descendant", "sibling") if name in found), "unrelated")
+
+
+def evaluate(mapper: Mapper, gold: list[dict[str, Any]], run_dir: Path | None = None) -> dict[str, Any]:
+    results = mapper.map(_queries(gold), run_dir)
+    taxonomy = mapper.taxonomy
+    in_tax = [(g, r) for g, r in zip(gold, results) if g["expected"]]
+
     outcome = Counter()
     by_stage = Counter()
-    errors: list[dict[str, Any]] = []
+    error_types = Counter()
+    confidence = {level: [0, 0] for level in JUDGE_LEVELS}
     rows: list[dict[str, Any]] = []
-    relations = Counter()
-    confidence_stats: dict[str, list[int]] = {}
+    errors: list[dict[str, Any]] = []
     for g, r in zip(gold, results):
-        by_stage[r["stage"]] += 1
-        predicted = r["concept_id"]
-        correct_pick = bool(g["expected"]) and predicted in g["expected"]
-        if r["decision"] == "matched":
-            kind = "auto_correct" if correct_pick else "auto_wrong"
-        elif r["decision"] == "no_match":
-            kind = "none_correct" if not g["expected"] else "none_wrong"
-        else:
-            kind = "review_top_correct" if correct_pick else "review_top_wrong"
+        expected, predicted = g["expected"], r["concept_id"]
+        right = is_right(expected, predicted)
+        kind = {"matched": "auto", "no_match": "none"}.get(r["decision"], "review_top") \
+            + ("_correct" if right else "_wrong")
         outcome[kind] += 1
-        if r["confidence"]:
-            bucket = confidence_stats.setdefault(r["confidence"], [0, 0])
-            bucket[1] += 1
-            is_right = correct_pick or (not g["expected"] and predicted is None)
-            bucket[0] += int(is_right)
-        wrong = kind in {"auto_wrong", "none_wrong", "review_top_wrong"}
-        rows.append({
-            "text": g["text"], "context": g["context"],
-            "expected_id": "|".join(sorted(g["expected"])) or "NONE",
-            "top_id": predicted or "NONE", "top_label": r["label"] or "",
+        by_stage[r["stage"]] += 1
+        if r["confidence"] in confidence:
+            confidence[r["confidence"]][0] += int(right)
+            confidence[r["confidence"]][1] += 1
+        row = {
+            "text": g["text"], "context": g["context"], "expected_id": expected_text(expected),
+            "predicted_id": predicted or "NONE", "predicted_label": r["label"] or "",
             "decision": r["decision"], "stage": r["stage"], "score": r["score"], "margin": r["margin"],
-            "confidence": r["confidence"] or "", "top_is_correct": "no" if wrong else "yes", "outcome": kind,
-        })
-        if wrong:
-            relation = "n/a"
-            if predicted and g["expected"]:
-                order = ["ancestor", "descendant", "sibling", "unrelated"]
-                found = {taxonomy.relation(predicted, e) for e in g["expected"]}
-                relation = next((name for name in order if name in found), "unrelated")
-                relations[relation] += 1
-            elif not g["expected"]:
-                relations["should_be_none"] += 1
-            else:
-                relations["missed_as_none"] += 1
-            expected_labels = [taxonomy.concepts[e]["label"] for e in g["expected"] if e in taxonomy.concepts]
-            in_candidates = any(c["id"] in g["expected"] for c in r["candidates"])
+            "confidence": r["confidence"] or "", "correct": "yes" if right else "no", "outcome": kind,
+        }
+        rows.append(row)
+        if not right:
+            error_type = _error_type(taxonomy, expected, predicted)
+            error_types[error_type] += 1
             errors.append({
-                "text": g["text"],
-                "context": g["context"],
-                "expected_id": "|".join(sorted(g["expected"])) or "NONE",
-                "expected_label": " | ".join(expected_labels),
-                "predicted_id": predicted or "NONE",
-                "predicted_label": r["label"] or "",
-                "decision": r["decision"],
-                "stage": r["stage"],
-                "score": r["score"],
-                "error_type": relation,
-                "expected_was_retrieved": in_candidates if g["expected"] else "",
+                **row,
+                "expected_label": " | ".join(taxonomy.concepts[e]["label"] for e in sorted(expected)
+                                             if e in taxonomy.concepts),
+                "error_type": error_type,
+                "expected_was_retrieved": any(c["id"] in expected for c in r["candidates"]) if expected else "",
                 "rationale": r["rationale"],
             })
 
@@ -298,25 +288,25 @@ def evaluate(mapper: Mapper, gold: list[dict[str, Any]], run_dir: Path | None = 
         "sent_to_review": review,
         "review_top_suggestion_correct": (outcome["review_top_correct"] / review) if review else None,
         "automation_rate": (auto + decided_none) / n,
-        "top1_accuracy_ignoring_decisions": (outcome["auto_correct"] + outcome["review_top_correct"]
-                                             + outcome["none_correct"]) / n,
+        # Every answer counts, confident or unsure: the match, the best guess, or "no entry".
+        "overall_accuracy": (n - len(errors)) / n,
         "outcomes": dict(outcome),
     }
+    stages = _ladder(mapper, in_tax)
     report = {
         "n": n,
         "in_taxonomy": len(in_tax),
-        "expected_none": len(out_tax),
+        "expected_none": n - len(in_tax),
         "stages": stages,
         "final": final,
         "answered_by_stage": dict(by_stage),
-        "error_types": dict(relations),
-        "judge_confidence": {
-            level: {"n": total, "accuracy": right / total} for level, (right, total) in confidence_stats.items() if total
-        },
+        "error_types": dict(error_types),
+        "judge_confidence": {level: {"n": total, "accuracy": right / total}
+                             for level, (right, total) in confidence.items() if total},
         "errors": errors,
         "rows": rows,
         "usage": mapper.usage(),
-        "notes": _notes(n, len(out_tax), stages, final, mapper),
+        "notes": _notes(n, n - len(in_tax), stages, final, mapper),
     }
     if not mapper.use_aliases:
         remembered = sum(1 for g in gold if mapper.aliases.lookup(g["text"], g["context"])[0])
@@ -393,11 +383,6 @@ def _notes(n: int, n_none: int, stages: dict[str, Any], final: dict[str, Any], m
 # --------------------------------------------------------------------------- #
 
 
-def _floor4(value: float | None) -> float | None:
-    # Round down so the example that defined the threshold still passes it.
-    return None if value is None else math.floor(value * 10_000) / 10_000
-
-
 def _pick_thresholds(points: list[dict[str, Any]], target_precision: float,
                      reject_precision: float) -> tuple[dict[str, Any] | None, float | None, dict[str, Any] | None, int]:
     """Largest set of accepted examples that still meets the precision target, and a reject score.
@@ -411,7 +396,7 @@ def _pick_thresholds(points: list[dict[str, Any]], target_precision: float,
     known = np.sort(margins[~np.isnan(margins)])
     margin_grid: list[float | None] = [None]
     if known.size:
-        grid = {round(float(known[int(q * (known.size - 1))]), 4) for q in (0.1, 0.25, 0.5, 0.75)}
+        grid = {float(known[int(q * (known.size - 1))]) for q in (0.1, 0.25, 0.5, 0.75)}
         if known[0] < 0:
             # A negative margin means keyword matching put a candidate first although another one
             # had the higher similarity. Let calibration require agreement if that is what it takes.
@@ -427,12 +412,13 @@ def _pick_thresholds(points: list[dict[str, Any]], target_precision: float,
         start = np.searchsorted(e_scores, thresholds, side="left")
         accepted = e_scores.size - start
         right = cumulative[-1] - cumulative[start]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            precision = np.where(accepted > 0, right / np.maximum(accepted, 1), 0.0)
+        precision = right / np.maximum(accepted, 1)
         ok = (accepted >= min_support) & (precision >= target_precision)
         if not ok.any():
             continue
-        choice = int(np.argmax(np.where(ok, accepted, -1)))  # most accepted; ties go to the lowest threshold
+        # Most accepted; among thresholds that accept the same examples, the highest one,
+        # so the threshold sits at the lowest accepted score and not somewhere below it.
+        choice = int(np.flatnonzero(ok & (accepted == accepted[ok].max()))[-1])
         candidate = {
             "accept_threshold": float(thresholds[choice]), "min_margin": min_margin, "accepted": int(accepted[choice]),
             "precision": float(precision[choice]),
@@ -441,22 +427,21 @@ def _pick_thresholds(points: list[dict[str, Any]], target_precision: float,
         if best is None or candidate["accepted"] > best["accepted"]:
             best = candidate
 
+    # The highest reject score, not above the accept score, below which enough examples are wrong.
     reject = None
     reject_stats = None
     order = np.argsort(scores, kind="stable")
     wrong_cumulative = np.concatenate([[0], np.cumsum(~correct[order])])
-    below = np.searchsorted(scores[order], thresholds, side="left")
-    for position in range(thresholds.size - 1, -1, -1):
-        count = int(below[position])
+    ceiling = best["accept_threshold"] if best else np.inf
+    for threshold in thresholds[thresholds <= ceiling][::-1]:
+        count = int(np.searchsorted(scores[order], threshold, side="left"))
         if count < 5:
             break
         share = float(wrong_cumulative[count]) / count
         if share >= reject_precision:
-            reject = float(thresholds[position])
+            reject = float(threshold)
             reject_stats = {"rejected": count, "share_truly_wrong": share}
             break
-    if best is not None and reject is not None and reject > best["accept_threshold"]:
-        reject = best["accept_threshold"]
     return best, reject, reject_stats, min_support
 
 
@@ -471,18 +456,15 @@ def _cross_validate(points: list[dict[str, Any]], target_precision: float, rejec
     folds = n if n <= 300 else 10
     order = list(range(n))
     random.Random(seed).shuffle(order)
-    accepted = right = unusable = 0
+    accepted = right = 0
     for fold in range(folds):
         held_out = order[fold::folds]
         skip = set(held_out)
         training = [point for index, point in enumerate(points) if index not in skip]
-        if len(training) < 10:
-            unusable += 1
-            continue
         best, _, _, _ = _pick_thresholds(training, target_precision, reject_precision)
         if best is None:
             continue  # nothing would be auto-accepted with these thresholds
-        threshold, min_margin = _floor4(best["accept_threshold"]), _floor4(best["min_margin"])
+        threshold, min_margin = best["accept_threshold"], best["min_margin"]
         for index in held_out:
             point = points[index]
             if point["score"] >= threshold and (min_margin is None or point["margin"] is None
@@ -505,10 +487,11 @@ def tune(mapper: Mapper, gold: list[dict[str, Any]], target_precision: float = 0
     `mapper` must be created with the judge stage off: thresholds describe how
     far retrieval alone can be trusted, which is also what gates the judge.
     """
-    results = mapper.map([Query(g["text"], g["context"]) for g in gold])
+    results = mapper.map(_queries(gold))
     points = []
     for g, r in zip(gold, results):
-        if r["stage"] in {"alias", "exact", "empty"} or not r["candidates"]:
+        # Thresholds never decide these rows: no score, or several entries share the exact name.
+        if r["stage"] in UNSCORED or not r["candidates"] or "ambiguous_exact" in r["flags"]:
             continue
         top = r["candidates"][0]
         if top.get("score") is None:
@@ -525,9 +508,9 @@ def tune(mapper: Mapper, gold: list[dict[str, Any]], target_precision: float = 0
     cross_validation = _cross_validate(points, target_precision, reject_precision) if best else None
 
     calibration = {
-        "accept_threshold": _floor4(best["accept_threshold"]) if best else None,
-        "min_margin": _floor4(best["min_margin"]) if best else None,
-        "reject_threshold": _floor4(reject),
+        "accept_threshold": best["accept_threshold"] if best else None,
+        "min_margin": best["min_margin"] if best else None,
+        "reject_threshold": reject,
         "stage": mapper.score_stage,
         "hybrid": mapper.stages["hybrid"],
         "setup": mapper.setup,
@@ -573,9 +556,6 @@ def tune(mapper: Mapper, gold: list[dict[str, Any]], target_precision: float = 0
     return calibration
 
 
-JUDGE_LEVELS = ("high", "medium", "low")
-
-
 def tune_judge(mapper: Mapper, gold: list[dict[str, Any]], target_precision: float = 0.95,
                min_support: int = 10) -> dict[str, Any]:
     """Measure how often each judge confidence level is right, and pick the levels to trust.
@@ -583,34 +563,38 @@ def tune_judge(mapper: Mapper, gold: list[dict[str, Any]], target_precision: flo
     Levels are added from `high` down while the share of right answers among all trusted
     levels stays at or above `target_precision`. `mapper` must run the judge on every row.
     """
-    results = mapper.map([Query(g["text"], g["context"]) for g in gold])
+    results = mapper.map(_queries(gold))
     counts = {level: [0, 0] for level in JUDGE_LEVELS}
     for g, r in zip(gold, results):
+        # A split vote is never final, whatever its confidence, so it says nothing about the levels.
         if r["stage"] != "judge" or r["confidence"] not in counts or "judge_votes_disagree" in r["flags"]:
             continue
-        right = r["concept_id"] in g["expected"] if g["expected"] else r["concept_id"] is None
-        counts[r["confidence"]][0] += int(right)
+        counts[r["confidence"]][0] += int(is_right(g["expected"], r["concept_id"]))
         counts[r["confidence"]][1] += 1
     trusted: list[str] = []
+    unseen: list[str] = []  # a level without answers is trusted only together with a lower one that has some
     correct = total = 0
     for level in JUDGE_LEVELS:
         c, n = counts[level]
         if not n:
+            unseen.append(level)
             continue
         if (correct + c) / (total + n) < target_precision:
             break
-        trusted.append(level)
+        trusted += unseen + [level]
+        unseen = []
         correct, total = correct + c, total + n
     judged = sum(n for _, n in counts.values())
     notes = []
-    if trusted and total < min_support:
-        notes.append(f"Only {total} judge answers back these levels (at least {min_support} are needed), "
-                     "so none is trusted yet. Label more examples.")
+    if total < min_support:
+        if total:
+            notes.append(f"Only {total} judge answers back the levels that reach {target_precision:.0%} (at least "
+                         f"{min_support} are needed), so none is trusted yet. Label more examples.")
+        elif judged:
+            c, n = next(pair for pair in counts.values() if pair[1])
+            notes.append(f"The judge's most confident answers are right {c / n:.0%} of the time, below the "
+                         f"{target_precision:.0%} target. Its answers stay unsure: its pick is the suggestion to check.")
         trusted, correct, total = [], 0, 0
-    if not trusted and judged:
-        best = max((c / n for c, n in counts.values() if n), default=0)
-        notes.append(f"No judge confidence level reaches {target_precision:.0%} right (the best is {best:.0%}). "
-                     "The judge's answers stay unsure: its pick is the suggestion to check.")
     return {
         "auto_accept": trusted,
         "precision": correct / total if total else None,
@@ -634,8 +618,8 @@ def sample_for_labeling(mapper: Mapper, queries: list[Query], n: int = 40, candi
     """Choose strings to label, with the top candidates attached so a person can label them quickly.
 
     Default: spread across the score range, which shows calibration the easy, the hard and the
-    hopeless cases. `uniform=True` draws input rows at random instead (frequent strings are more
-    likely to be drawn, as in real traffic): only such a sample estimates the true error rate.
+    hopeless cases. `uniform=True` takes distinct strings in random order instead: accuracy measured
+    on such a sample is the accuracy over distinct strings, each counted once.
     """
     if uniform:
         queries = list(queries)
@@ -651,16 +635,14 @@ def sample_for_labeling(mapper: Mapper, queries: list[Query], n: int = 40, candi
         picked = mapper.map(distinct[:n])
     else:
         results = mapper.map(distinct)
-        scored = [r for r in results if r["stage"] not in {"alias", "exact", "empty"} and r["candidates"]]
+        scored = [r for r in results if r["stage"] not in UNSCORED and r["candidates"]]
         scored.sort(key=lambda r: (r["candidates"][0].get("score") is None, -(r["candidates"][0].get("score") or 0.0)))
-        trivial = [r for r in results if r["stage"] == "exact"]
-        picked = []
-        budget = min(n, len(scored))
+        # A few exact matches keep the examples representative of real traffic.
+        picked = [r for r in results if r["stage"] == "exact"][: n // 10]
+        budget = min(n - len(picked), len(scored))
         if budget:
             step = len(scored) / budget
-            picked = [scored[min(len(scored) - 1, int(i * step + step / 2))] for i in range(budget)]
-        # A few exact matches keep the gold set representative of real traffic.
-        picked += trivial[: max(0, min(len(trivial), n // 10, n - len(picked)))]
+            picked += [scored[min(len(scored) - 1, int(i * step + step / 2))] for i in range(budget)]
     rows = []
     for r in picked:
         row: dict[str, Any] = {"text": r["text"], "context": r["context"] or "", "expected_id": ""}

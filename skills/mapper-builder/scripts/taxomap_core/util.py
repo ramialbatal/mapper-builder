@@ -38,21 +38,43 @@ def require(module: str, pip_name: str | None = None, purpose: str = "") -> Any:
         ) from exc
 
 
+def load_fastembed(model_class: Any, name: str, kind: str, other_provider: str) -> Any:
+    """Load a fastembed model, telling a wrong model name apart from a failed download."""
+    names = sorted(m["model"] for m in model_class.list_supported_models())
+    if name not in names:
+        raise TaxomapError(
+            f"fastembed does not provide the {kind} '{name}'. It provides: " + ", ".join(names[:12])
+            + (", ..." if len(names) > 12 else "") + f". For any other Hugging Face model use provider: {other_provider}."
+        )
+    try:
+        return model_class(name)
+    except Exception as exc:  # noqa: BLE001 - network, disk and model-file errors all end here
+        raise TaxomapError(f"Could not download or load the {kind} '{name}': {exc}. "
+                           "The first use needs internet access to fetch the model.") from exc
+
+
 # --------------------------------------------------------------------------- #
 # Text normalisation
 # --------------------------------------------------------------------------- #
 
 _WS_RE = re.compile(r"\s+")
-_PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
-_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
 
 def clean_text(text: Any) -> str:
     """Light cleanup applied to every string before it is embedded or shown."""
-    if text is None:
+    if text is None or (isinstance(text, float) and text != text):  # NaN is an empty cell in pandas
         return ""
     value = unicodedata.normalize("NFKC", str(text))
     return _WS_RE.sub(" ", value).strip()
+
+
+def _is_accent(ch: str) -> bool:
+    """Marks a writer may leave out: Latin, Greek and Cyrillic accents, Hebrew points, Arabic vowel signs.
+
+    Marks that make a different letter or word (Japanese voicing marks, Thai and Indic vowels) are kept.
+    """
+    return unicodedata.category(ch) == "Mn" and (
+        "\u0300" <= ch <= "\u036f" or "\u0591" <= ch <= "\u05c7" or "\u064b" <= ch <= "\u065f" or ch == "\u0670")
 
 
 def match_key(text: Any, strip_accents: bool = True) -> str:
@@ -60,36 +82,43 @@ def match_key(text: Any, strip_accents: bool = True) -> str:
 
     Case-folds, removes punctuation and (optionally) accents, collapses
     whitespace. Two strings with the same key are treated as the same surface
-    form: "Type-2 Diabetes" == "type 2 diabetes".
+    form: "Type-2 Diabetes" == "type 2 diabetes". A "+" or "#" that follows a
+    letter or digit is part of the name: "C++", "C#" and "C" stay apart.
     """
     value = clean_text(text).casefold()
     if strip_accents:
-        value = "".join(
-            ch for ch in unicodedata.normalize("NFKD", value) if not unicodedata.combining(ch)
-        )
-    value = _PUNCT_RE.sub(" ", value)
-    return _WS_RE.sub(" ", value).strip()
+        value = "".join(ch for ch in unicodedata.normalize("NFD", value) if not _is_accent(ch))
+        value = unicodedata.normalize("NFC", value)
+    kept: list[str] = []
+    for ch in value:
+        attached = ch in "+#" and kept and kept[-1] != " "
+        kept.append(ch if attached or unicodedata.category(ch)[0] in "LMN" else " ")
+    return _WS_RE.sub(" ", "".join(kept)).strip()
 
 
 def tokenize(text: str) -> list[str]:
     """Word tokens. Accent-insensitive and case-insensitive."""
-    return _TOKEN_RE.findall(match_key(text))
+    return match_key(text).split()
 
 
 def fold_plural(token: str) -> str:
-    """Fold a regular plural onto its singular ("backpacks" -> "backpack", "categories" -> "category").
+    """Fold a regular plural and its singular onto one form ("backpacks" -> "backpack").
 
     Deliberately small: taxonomy labels are mostly plural ("Televisions", "Backpacks") while the
     strings people write are mostly singular, and without this a keyword search never connects
-    them. It is applied to both sides, so an occasional wrong fold ("gas" stays, "bus" stays,
-    "series" -> "sery" on both sides) costs nothing.
+    them. It is applied to both sides, so the folded form need not be a word, only the same for
+    both: "movie" and "movies" meet at "movy", "size" and "sizes" at "siz", "bus" and "buses" at "bus".
     """
     if len(token) <= 3 or not token.isascii() or not token.isalpha():
         return token
     if token.endswith("ies") and len(token) > 4:
         return token[:-3] + "y"
-    if token.endswith(("sses", "shes", "ches", "xes", "zes")):
-        return token[:-2]
+    if token.endswith("ie"):
+        return token[:-2] + "y"
+    for ending in ("es", "e"):  # after s, z, x, ch, sh, o the plural adds "es": "boxes", "potatoes"
+        stem = token[: -len(ending)]
+        if token.endswith(ending) and len(stem) > 2 and stem.endswith(("s", "z", "x", "ch", "sh", "o")):
+            return stem
     if token.endswith("s") and not token.endswith(("ss", "us", "is")):
         return token[:-1]
     return token
@@ -157,6 +186,8 @@ def load_dotenv(path: Path) -> list[str]:
         key, value = key.strip(), value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
+        else:
+            value = value.split(" #")[0].rstrip()  # KEY=abc  # a note
         if key and key not in os.environ:
             os.environ[key] = value
             loaded.append(key)

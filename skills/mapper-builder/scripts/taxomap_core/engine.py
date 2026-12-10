@@ -17,16 +17,18 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .cache import Cache
-from .config import Config
+from .config import THRESHOLD_KEYS, Config
 from .embedders import Embedder, make_embedder
 from .judge import (
     Judge,
+    JudgeAnswerError,
     agent_instructions,
     keyed_candidates,
     make_judge,
@@ -39,11 +41,13 @@ from .rerankers import Reranker, make_reranker
 from .stores import VectorStore, load_manifest, load_rows, make_store, save_manifest, save_rows
 from .tabular import write_jsonl
 from .taxonomy import PATH_JOIN, Taxonomy, rows_fingerprint
-from .util import TaxomapError, clean_text, file_hash, log, match_key, stable_hash
+from .util import TaxomapError, clean_text, file_hash, log, match_key, stable_hash, unique
 
 
 @dataclass
 class Query:
+    """One text to map. Raw cell values are fine: `Mapper.map` cleans them."""
+
     text: str
     context: str | None = None
 
@@ -71,27 +75,45 @@ def build_index(config: Config, rebuild: bool = False) -> dict[str, Any]:
     taxonomy = Taxonomy.load(config.taxonomy_path)
     rows = taxonomy.rows(config["representation"], config["taxonomy"]["targets"])
     cache = _open_cache(config)
-    embedder = make_embedder(config["embedding"], cache)
-    fingerprint = rows_fingerprint(rows)
+    store = make_store(config["store"], config.index_dir, config["retrieval"]["metric"])
+    try:
+        return _build_index(config, taxonomy, rows, make_embedder(config["embedding"], cache), store, rebuild)
+    finally:
+        store.close()
+        cache.close()
 
-    manifest_path = config.index_dir / "manifest.json"
-    if manifest_path.is_file() and not rebuild:
+
+def _stored_vectors(store: VectorStore) -> int | None:
+    """How many vectors the store holds now (None when it has no index yet)."""
+    try:
+        return store.count()
+    except Exception:  # noqa: BLE001 - every backend has its own "no such collection" error
+        return None
+
+
+def _build_index(config: Config, taxonomy: Taxonomy, rows: list[dict[str, Any]], embedder: Embedder,
+                 store: VectorStore, rebuild: bool) -> dict[str, Any]:
+    # What the stored vectors depend on. The same values in the manifest mean nothing needs embedding.
+    identity = {
+        "rows_fingerprint": rows_fingerprint(rows),
+        "embedding": embedder.fingerprint(),
+        "metric": config["retrieval"]["metric"],
+        "store": {"backend": config["store"]["backend"], "collection": config["store"]["collection"]},
+    }
+    described = {"name": config["taxonomy"]["name"], "version": config["taxonomy"]["version"]}
+    existing = {}
+    if (config.index_dir / "manifest.json").is_file() and not rebuild:
         existing = load_manifest(config.index_dir)
-        if (
-            existing.get("rows_fingerprint") == fingerprint
-            and existing.get("embedding") == embedder.fingerprint()
-            and existing.get("store", {}).get("backend") == config["store"]["backend"]
-            and existing.get("metric") == config["retrieval"]["metric"]
-        ):
-            log("Index is up to date (same taxonomy text, embedding settings and store). Nothing to do.")
-            described = existing.setdefault("taxonomy", {})
-            wanted = {"name": config["taxonomy"]["name"], "version": config["taxonomy"]["version"]}
-            if any(described.get(key) != value for key, value in wanted.items()):
-                described.update(wanted)  # a new name or version label needs no re-embedding
-                save_manifest(config.index_dir, existing)
-                existing["metadata_updated"] = True
-            existing["status"] = "up_to_date"
-            return existing
+    if all(existing.get(key) == value for key, value in identity.items()) \
+            and _stored_vectors(store) == existing.get("vectors"):
+        log("Index is up to date (same taxonomy text, embedding settings and store). Nothing to do.")
+        taxonomy_record = existing.setdefault("taxonomy", {})
+        if any(taxonomy_record.get(key) != value for key, value in described.items()):
+            taxonomy_record.update(described)  # a new name or version label needs no re-embedding
+            save_manifest(config.index_dir, existing)
+            existing["metadata_updated"] = True
+        existing["status"] = "up_to_date"
+        return existing
 
     log(f"Embedding {len(rows)} texts for {len(taxonomy)} concepts with {embedder.model} ...")
 
@@ -100,31 +122,20 @@ def build_index(config: Config, rebuild: bool = False) -> dict[str, Any]:
             log(f"  embedded {done}/{total}")
 
     vectors = embedder.embed_documents([r["text"] for r in rows], progress)
-    store = make_store(config["store"], config.index_dir, config["retrieval"]["metric"])
     log(f"Writing {vectors.shape[0]} vectors ({vectors.shape[1]} dims) to the '{store.backend}' store ...")
     store.build(rows, vectors)
     save_rows(config.index_dir, rows)
     manifest = {
         "taxomap_version": __version__,
         "created_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-        "taxonomy": {
-            "name": config["taxonomy"]["name"],
-            "version": config["taxonomy"]["version"],
-            "file_hash": file_hash(config.taxonomy_path),
-            "targets": config["taxonomy"]["targets"],
-        },
+        "taxonomy": {**described, "file_hash": file_hash(config.taxonomy_path), "targets": config["taxonomy"]["targets"]},
         "representation": config["representation"],
-        "rows_fingerprint": fingerprint,
+        **identity,
         "concepts": len({r["concept_id"] for r in rows}),
         "vectors": int(vectors.shape[0]),
         "dimensions": int(vectors.shape[1]),
-        "metric": config["retrieval"]["metric"],
-        "embedding": embedder.fingerprint(),
-        "store": {"backend": config["store"]["backend"], "collection": config["store"]["collection"]},
     }
     save_manifest(config.index_dir, manifest)
-    store.close()
-    cache.close()
     manifest["status"] = "built"
     manifest["embedded_now"] = embedder.texts_embedded
     manifest["from_cache"] = embedder.cache_hits
@@ -132,43 +143,89 @@ def build_index(config: Config, rebuild: bool = False) -> dict[str, Any]:
 
 
 def _open_cache(config: Config) -> Cache:
-    if not config["cache"]["enabled"]:
-        return Cache(None)
-    return Cache(config.path(config["cache"]["path"]))
+    return Cache(config.path(config["cache"]["path"]) if config["cache"]["enabled"] else None)
+
+
+# --------------------------------------------------------------------------- #
+# What a calibration depends on
+# --------------------------------------------------------------------------- #
+
+_SETUP_LABELS = {
+    "stage": "the scoring stage", "metric": "the similarity metric",
+    "embedding": "the embedding model or its settings", "hybrid": "keyword fusion",
+    "fusion": "keyword fusion", "query_template": "the query template", "rerank": "the reranker",
+}
+
+
+def configured_stages(config: Config) -> dict[str, bool]:
+    """The optional stages as taxomap.yaml switches them."""
+    return {
+        "exact": bool(config["retrieval"]["exact_match"]),
+        "hybrid": bool(config["retrieval"]["hybrid"]["enabled"]),
+        "rerank": bool(config["rerank"]["enabled"]),
+        "judge": bool(config["judge"]["enabled"]),
+    }
 
 
 def calibration_setup(config: Config, manifest: dict[str, Any], stages: dict[str, bool]) -> dict[str, Any]:
     """What the scores depend on. Thresholds tuned under one setup are meaningless under another."""
     reranked = bool(stages.get("rerank"))
-    rerank = config["rerank"]
+    # Keyword fusion changes which candidate comes first, so it matters for similarity scores.
+    fused = bool(stages.get("hybrid")) and not reranked
+    rerank, fusion = config["rerank"], config["retrieval"]["hybrid"]
     return {
         "stage": "rerank" if reranked else "similarity",
         "metric": config["retrieval"]["metric"],
-        "embedding": stable_hash(json.dumps(manifest.get("embedding"), sort_keys=True), length=12),
-        # Keyword fusion changes which candidate comes first, so it matters for similarity scores.
-        "hybrid": None if reranked else bool(stages.get("hybrid")),
-        "rerank": stable_hash(json.dumps([rerank["provider"], rerank["model"], rerank["instruction"]]), length=12)
+        "embedding": stable_hash(manifest.get("embedding"), length=12),
+        "hybrid": None if reranked else fused,
+        "fusion": [fusion["keyword_weight"], fusion["rrf_k"]] if fused else None,
+        "query_template": config["input"]["query_template"] or "{text}",
+        "rerank": stable_hash([rerank["provider"], rerank["model"], rerank["instruction"]], length=12)
         if reranked else None,
     }
 
 
+def calibration_differences(stored: dict[str, Any], current: dict[str, Any]) -> list[str]:
+    """Names of the settings that changed since `tune` wrote `stored` (empty when it still applies)."""
+    # A setting that an older calibration did not record is not compared.
+    setup = stored.get("setup") or {"stage": stored.get("stage") or current["stage"]}
+    return unique(label for key, label in _SETUP_LABELS.items() if key in setup and setup[key] != current[key])
+
+
+def resolve_thresholds(config: Config, stored: dict[str, Any], setup: dict[str, Any]) -> tuple[dict[str, Any], bool, list[str]]:
+    """(thresholds in force, whether any bar was set at all, what made the stored calibration stale).
+
+    A calibration tuned under another setup is ignored. Values under `decision:` in taxomap.yaml win.
+    """
+    changed = calibration_differences(stored, setup) if stored else []
+    usable = {} if changed else stored
+    explicit = {key: config["decision"][key] for key in THRESHOLD_KEYS if config["decision"][key] is not None}
+    return {key: explicit.get(key, usable.get(key)) for key in THRESHOLD_KEYS}, bool(usable or explicit), changed
+
+
 def judge_setup(config: Config, manifest: dict[str, Any], stages: dict[str, bool]) -> str:
     """What the judge's answers depend on: its model and prompt, and the candidates it is shown."""
-    judge = config["judge"]
+    judge = dict(config["judge"])
+    if judge.get("model_path"):
+        judge["model_path"] = Path(judge["model_path"]).name  # the file, wherever the project folder is
     keys = ("provider", "model", "file", "model_path", "top_n", "guidance", "votes")
-    return stable_hash(json.dumps([[judge.get(k) for k in keys], calibration_setup(config, manifest, stages)],
-                                  sort_keys=True, default=str), length=12)
+    return stable_hash([[judge.get(k) for k in keys], calibration_setup(config, manifest, stages)], length=12)
 
 
-def calibration_differences(stored: dict[str, Any] | None, current: dict[str, Any]) -> list[str]:
-    """Names of the settings that changed since thresholds were tuned (empty when still valid)."""
-    if not stored:
-        return []
-    labels = {
-        "stage": "the scoring stage", "metric": "the similarity metric", "embedding": "the embedding model or its settings",
-        "hybrid": "keyword fusion", "rerank": "the reranker",
-    }
-    return [labels[key] for key in labels if stored.get(key) != current.get(key)]
+def judge_trust(config: Config, stored: dict[str, Any], setup: str) -> tuple[set[str], bool, bool]:
+    """(confidence levels that are final answers, whether that was decided, whether a stored check is stale).
+
+    A model's own confidence is not a measurement (small models call almost everything `high`),
+    so until `tune` has checked it on examples every judge answer stays unsure. An explicit
+    `judge.auto_accept` list is the user's own choice and is used as given.
+    """
+    explicit = config["judge"]["auto_accept"]
+    if explicit is not None:
+        return set(explicit), True, False
+    checked = stored.get("judge") or {}
+    if checked.get("setup") != setup:
+        return set(), False, bool(checked)
+    return set(checked.get("auto_accept") or []), True, False
 
 
 # --------------------------------------------------------------------------- #
@@ -176,19 +233,20 @@ def calibration_differences(stored: dict[str, Any] | None, current: dict[str, An
 # --------------------------------------------------------------------------- #
 
 
-
 def _candidate(concept_id: str, row_id: str | None = None, **scores: Any) -> dict[str, Any]:
     """A candidate's record: which search found it, at what rank and score."""
     return {"id": concept_id, "dense": None, "dense_rank": None, "row_id": row_id,
             "lexical_rank": None, "rerank": None, **scores}
 
+
 class Mapper:
     """Loads everything once (taxonomy, index, models) and maps batches of queries."""
 
     def __init__(self, config: Config, stages: dict[str, bool] | None = None, warn_stale: bool = True,
-                 use_aliases: bool = True):
+                 use_aliases: bool = True, calibration: dict[str, Any] | None = None):
         # use_aliases=False is for measuring: remembered answers would otherwise be scored as
-        # if the matcher had found them.
+        # if the matcher had found them. `calibration` replaces calibration.json (used by `tune`
+        # to try thresholds before saving them).
         self.use_aliases = use_aliases
         self.config = config
         self.taxonomy = Taxonomy.load(config.taxonomy_path)
@@ -202,62 +260,38 @@ class Mapper:
         self.strip_accents = bool(config["input"]["strip_accents_for_exact"])
         self.surface_forms = self.taxonomy.surface_forms(config["taxonomy"]["targets"], self.strip_accents)
         alias_path = config["retrieval"].get("aliases")
-        self.aliases = Aliases(config.path(alias_path) if alias_path else None, self.strip_accents)
-        unknown = self.aliases.validate(set(self.taxonomy.concepts))
-        if unknown:
-            log(f"Warning: aliases file points to {len(unknown)} concept ids that are not in the taxonomy, "
-                f"e.g. {unknown[:3]}. Those aliases are ignored.")
-        self.stages = {
-            "exact": bool(config["retrieval"]["exact_match"]),
-            "hybrid": bool(config["retrieval"]["hybrid"]["enabled"]),
-            "rerank": bool(config["rerank"]["enabled"]),
-            "judge": bool(config["judge"]["enabled"]),
-        }
-        self.stages.update(stages or {})
+        self.aliases = Aliases(config.path(alias_path) if alias_path else None, self.strip_accents,
+                               set(self.taxonomy.concepts))
+        if self.aliases.unknown:
+            log(f"Warning: aliases file points to {len(self.aliases.unknown)} concept ids that are not in the "
+                f"taxonomy, e.g. {self.aliases.unknown[:3]}. Those aliases are ignored.")
+        self.stages = {**configured_stages(config), **(stages or {})}
         self._bm25: BM25 | None = None
         self._reranker: Reranker | None = None
         self._judge: Judge | None = None
-        self.thresholds = config.thresholds()
+        # Scores come from the reranker or from similarity; a scored answer is reported under answer_stage.
         self.score_stage = "rerank" if self.stages["rerank"] else "similarity"
+        self.answer_stage = "hybrid" if self.stages["hybrid"] and not self.stages["rerank"] else self.score_stage
         self.setup = calibration_setup(config, self.manifest, self.stages)
-        changed: list[str] = []
-        if self.thresholds["source"] == "calibration.json":
-            if self.thresholds.get("setup"):
-                changed = calibration_differences(self.thresholds["setup"], self.setup)
-            elif self.thresholds.get("stage") not in (None, self.score_stage):
-                changed = ["the scoring stage"]
-        self.calibrated = self.thresholds["accept_threshold"] is not None and not changed
-        if self.thresholds["accept_threshold"] is not None and changed and warn_stale:
-            log("Warning: the thresholds in calibration.json are ignored because " + ", ".join(changed)
+        stored = config.calibration() if calibration is None else calibration
+        # calibrated: a bar was measured by `tune` or set by hand. It can still accept nothing on
+        # score alone (no accept threshold); the estimate rule applies only when there is no bar.
+        self.thresholds, self.calibrated, stale = resolve_thresholds(config, stored, self.setup)
+        if stale and warn_stale:
+            log("Warning: the thresholds in calibration.json are ignored because " + ", ".join(stale)
                 + " changed since they were tuned. Scores are not comparable across setups; "
                 "run `taxomap.py tune` again.")
         self.judge_setup = judge_setup(config, self.manifest, self.stages)
-        self.judge_auto_accept, self.judge_calibrated = self._judge_trust(warn_stale)
+        # judge_calibrated: the trusted levels were measured by `tune` or listed by hand.
+        self.judge_auto_accept, self.judge_calibrated, stale_judge = judge_trust(config, stored, self.judge_setup)
+        if stale_judge and warn_stale and self.stages["judge"]:
+            log("Warning: the judge calibration in calibration.json is ignored because the judge or its "
+                "candidates changed since it was tuned; run `taxomap.py tune` again.")
         if self.stages["judge"] and config["judge"]["when"] == "ambiguous" and not self.calibrated:
             raise TaxomapError(
                 "judge.when is 'ambiguous' but there are no calibrated thresholds to say what "
                 "'ambiguous' means. Run `taxomap.py tune --gold <file>` first, or set judge.when: always."
             )
-
-    def _judge_trust(self, warn_stale: bool) -> tuple[set[str], bool]:
-        """Which judge confidence levels are final answers, and whether that rests on evidence.
-
-        A model's own confidence is not a measurement (small models call almost everything
-        `high`), so until `tune` has checked it on examples every judge answer stays unsure.
-        An explicit `judge.auto_accept` list is the user's own choice and is used as given.
-        """
-        explicit = self.config["judge"]["auto_accept"]
-        if explicit is not None:
-            return set(explicit), True
-        stored = self.thresholds.get("judge")
-        if not stored:
-            return set(), False
-        if stored.get("setup") != self.judge_setup:
-            if warn_stale and self.stages["judge"]:
-                log("Warning: the judge calibration in calibration.json is ignored because the judge or its "
-                    "candidates changed since it was tuned; run `taxomap.py tune` again.")
-            return set(), False
-        return set(stored.get("auto_accept") or []), True
 
     def _verify_index(self) -> None:
         built_with = self.manifest.get("embedding")
@@ -290,8 +324,8 @@ class Mapper:
         return self._reranker
 
     @property
-    def judge(self) -> Judge | None:
-        if self._judge is None and self.config["judge"]["provider"] != "agent":
+    def judge(self) -> Judge:
+        if self._judge is None:
             self._judge = make_judge(self.config["judge"], self.config["taxonomy"]["name"], self.cache)
         return self._judge
 
@@ -314,9 +348,10 @@ class Mapper:
         }
 
     def _query_text(self, query: Query) -> str:
+        """The text that is embedded: the template with {text} and {context} filled in, in one pass."""
+        values = {"{text}": query.text, "{context}": query.context or ""}
         template = self.config["input"]["query_template"] or "{text}"
-        text = template.replace("{text}", query.text).replace("{context}", query.context or "")
-        return clean_text(text)
+        return clean_text(re.sub(r"\{text\}|\{context\}", lambda found: values[found.group()], template))
 
     def _matched_via(self, row_id: str | None) -> str | None:
         row = self.row_by_id.get(row_id or "")
@@ -360,7 +395,7 @@ class Mapper:
         cfg = self.config
         results: list[dict[str, Any]] = [self._blank(q) for q in queries]
         pending: list[int] = []
-        pinned: dict[int, list[str]] = {}
+        pinned: dict[int, list[str]] = {}  # entries whose name equals the text, when there are several
 
         # Stage 0 and 1: alias and exact match.
         for i, query in enumerate(queries):
@@ -370,7 +405,7 @@ class Mapper:
                 continue
             found, target, specific = self.aliases.lookup(query.text, query.context) if self.use_aliases \
                 else (False, None, False)
-            if found and (target is None or target in self.taxonomy.concepts):
+            if found:
                 scope = " (decided for this text in this context)" if specific else ""
                 if target is None:
                     self._finish(result, "no_match", None, "alias", None,
@@ -395,7 +430,8 @@ class Mapper:
 
         # Stage 2: dense retrieval.
         top_k = int(cfg["retrieval"]["top_k"])
-        log(f"Embedding {len(pending)} strings that had no remembered or exact match ...")
+        if len(pending) > 1:
+            log(f"Embedding {len(pending)} texts that had no remembered or exact match ...")
         vectors = self.embedder.embed_queries([self._query_text(queries[i]) for i in pending])
         dense_hits = self.store.search(vectors, top_k)
 
@@ -403,32 +439,29 @@ class Mapper:
         need_scores: dict[int, list[str]] = {}
         for local, i in enumerate(pending):
             hits = dense_hits[local]
-            dense_rank = {h.concept_id: rank for rank, h in enumerate(hits, start=1)}
             info: dict[str, dict[str, Any]] = {
-                h.concept_id: _candidate(h.concept_id, h.row_id, dense=h.score, dense_rank=dense_rank[h.concept_id])
-                for h in hits
+                h.concept_id: _candidate(h.concept_id, h.row_id, dense=h.score, dense_rank=rank)
+                for rank, h in enumerate(hits, start=1)
             }
             order = [h.concept_id for h in hits]
             results[i]["trace"]["dense"] = list(order)
 
             if self.stages["hybrid"]:
                 lexical = self.bm25.search(queries[i].text, top_k)
-                lexical_ids = [cid for cid, _, _ in lexical]
                 for rank, (cid, _score, row_id) in enumerate(lexical, start=1):
-                    entry = info.setdefault(cid, _candidate(cid, row_id))
-                    entry["lexical_rank"] = rank
+                    info.setdefault(cid, _candidate(cid, row_id))["lexical_rank"] = rank
                 fused = reciprocal_rank_fusion(
-                    [order, lexical_ids], int(cfg["retrieval"]["hybrid"]["rrf_k"]), depth=top_k,
+                    [order, [cid for cid, _, _ in lexical]], int(cfg["retrieval"]["hybrid"]["rrf_k"]), depth=top_k,
                     weights=[1.0, float(cfg["retrieval"]["hybrid"]["keyword_weight"])])
                 order = [cid for cid, _ in fused][:top_k]
                 for cid, value in fused:
                     info[cid]["fused"] = value
                 results[i]["trace"]["hybrid"] = list(order)
 
-            for cid in pinned.get(i, []):
-                info.setdefault(cid, _candidate(cid))
             if i in pinned:
                 # Concepts whose label equals the text go first; the later stages choose among them.
+                for cid in pinned[i]:
+                    info.setdefault(cid, _candidate(cid))
                 order = pinned[i] + [cid for cid in order if cid not in pinned[i]]
             missing = [cid for cid in order if info[cid]["dense"] is None]
             if missing:
@@ -445,47 +478,47 @@ class Mapper:
                         if hit is not None:
                             candidate["dense"] = hit.score
                             candidate["row_id"] = candidate["row_id"] or hit.row_id
+        for i, ids in pinned.items():  # among same-name entries, the most similar one first
+            same_name = candidate_lists[i][: len(ids)]
+            candidate_lists[i][: len(ids)] = sorted(
+                same_name, key=lambda c: float("inf") if c["dense"] is None else -c["dense"])
+
+        def shortlist(i: int, size: int) -> list[dict[str, Any]]:
+            """The first `size` candidates, and in any case every entry whose name equals the text."""
+            return candidate_lists[i][: max(size, len(pinned.get(i, ())))]
 
         # Stage 3: rerank the shortlist.
         if self.stages["rerank"]:
             top_n = int(cfg["rerank"]["top_n"])
             pairs = []
             for i in pending:
-                shortlist = candidate_lists[i][:top_n]
                 query = queries[i]
                 text = query.text if not query.context else f"{query.text}\n(context: {query.context})"
-                pairs.append((text, [self.taxonomy.card(c["id"]) for c in shortlist]))
+                pairs.append((text, [self.taxonomy.card(c["id"]) for c in shortlist(i, top_n)]))
             log(f"Reranking {len(pairs)} shortlists (up to {top_n} candidates each) ...")
-            all_scores = self.reranker.score_many(pairs)
-            for i, scores in zip(pending, all_scores):
-                shortlist = candidate_lists[i][:top_n]
-                for candidate, value in zip(shortlist, scores):
+            for i, scores in zip(pending, self.reranker.score_many(pairs)):
+                reranked = shortlist(i, top_n)
+                for candidate, value in zip(reranked, scores):
                     candidate["rerank"] = value
-                shortlist.sort(key=lambda c: -c["rerank"])
-                candidate_lists[i] = shortlist
-                results[i]["trace"]["rerank"] = [c["id"] for c in shortlist]
+                reranked.sort(key=lambda c: -c["rerank"])
+                candidate_lists[i] = reranked
+                results[i]["trace"]["rerank"] = [c["id"] for c in reranked]
 
         # Scores used for thresholds, margins and reporting.
+        score_key = "rerank" if self.stages["rerank"] else "dense"
         for i in pending:
-            candidates = candidate_lists[i]
-            key = "rerank" if self.stages["rerank"] else "dense"
-            for candidate in candidates:
-                candidate["score"] = candidate.get(key)
-            results[i]["candidates"] = candidates
+            for candidate in candidate_lists[i]:
+                candidate["score"] = candidate.get(score_key)
+            results[i]["candidates"] = candidate_lists[i]
 
-        # Stage 4: judge (all, or only the ambiguous ones).
+        # Stage 4: judge (all, or only the ones retrieval is unsure about; a confident score needs no judge).
         judged: dict[int, dict[str, Any]] = {}
         if self.stages["judge"]:
-            to_judge = []
-            for i in pending:
-                if cfg["judge"]["when"] == "ambiguous" and i not in pinned:
-                    band = self._band(candidate_lists[i])
-                    if band != "review":
-                        continue  # retrieval is confident either way: no need to pay for the judge
-                to_judge.append(i)
-            judged = self._run_judge(queries, to_judge, candidate_lists, run_dir)
+            only_unsure = cfg["judge"]["when"] == "ambiguous"
+            to_judge = [i for i in pending
+                        if not only_unsure or i in pinned or self._band(candidate_lists[i]) == "review"]
+            judged = self._run_judge(queries, {i: shortlist(i, int(cfg["judge"]["top_n"])) for i in to_judge}, run_dir)
 
-        # Decision.
         for i in pending:
             self._decide(results[i], candidate_lists[i], judged.get(i), i in pinned)
         return results
@@ -507,7 +540,6 @@ class Mapper:
             concept = self.taxonomy.concepts[concept_id]
             result.update({"concept_id": concept_id, "label": concept["label"],
                            "path": PATH_JOIN.join(concept["path"])})
-            result["trace"]["final"] = concept_id
             if stage in {"alias", "exact"}:
                 result["relation"] = "exact"
 
@@ -535,60 +567,54 @@ class Mapper:
         embedding = self.config["embedding"]
         return self.ESTIMATE_GAPS.get((embedding["provider"], embedding["model"]))
 
-    def _methods_agree(self, top: dict[str, Any], candidates: list[dict[str, Any]]) -> str:
-        """Estimated acceptance before calibration.
+    def _estimate(self, top: dict[str, Any], candidates: list[dict[str, Any]]) -> tuple[bool, str]:
+        """Before any example was checked: is the top candidate safe to accept? Returns (yes or no, why).
 
         Embedding search and keyword search fail in different ways (meaning vs. exact words), so
         when both, and the reranker if enabled, put the same entry first, and its similarity leads
-        the next entry clearly, it is usually right. Returns why, or "" to leave the row unsure.
+        the next entry clearly, it is usually right.
         """
-        if self.config["decision"]["without_examples"] != "estimate" or not self.stages["hybrid"]:
-            return ""
+        if self.config["decision"]["without_examples"] != "estimate":
+            return False, "decision.without_examples is set to review"
+        if not self.stages["hybrid"]:
+            return False, "keyword search is off, so nothing confirms the similarity search"
         gap = self.estimate_gap()
-        if gap is None or top.get("dense_rank") != 1 or top.get("lexical_rank") != 1 or top.get("dense") is None:
-            return ""
+        if gap is None:
+            return False, "no safe lead is known for this embedding model (decision.estimate_min_gap sets one)"
+        if top.get("dense_rank") != 1 or top.get("lexical_rank") != 1 or top.get("dense") is None:
+            return False, "the search methods do not agree on one candidate"
         others = [c["dense"] for c in candidates if c["id"] != top["id"] and c.get("dense") is not None]
-        if others and top["dense"] - max(others) < gap:
-            return ""
+        if not others or top["dense"] - max(others) < gap:
+            return False, "the search methods agree, but its lead over the next entry is not clear"
         methods = "embedding search, keyword search and the reranker" if self.stages["rerank"] \
             else "embedding search and keyword search"
-        return f"{methods} all ranked it first, clearly ahead of the next entry"
+        return True, f"{methods} all ranked it first, clearly ahead of the next entry"
 
     def _band(self, candidates: list[dict[str, Any]]) -> str:
-        """accept | review | reject according to the calibrated thresholds."""
-        if not self.calibrated:
-            return "review"
+        """accept | review | reject according to the thresholds in force."""
         score, margin = self._top(candidates)
-        if score is None:
+        if not self.calibrated or score is None:
             return "review"
-        thresholds = self.thresholds
-        reject = thresholds["reject_threshold"]
+        accept, reject, min_margin = (self.thresholds[key] for key in THRESHOLD_KEYS)
         if reject is not None and score < reject:
             return "reject"
-        if score >= thresholds["accept_threshold"]:
-            min_margin = thresholds["min_margin"]
-            if min_margin is None or margin is None or margin >= min_margin:
-                return "accept"
+        if accept is not None and score >= accept and (min_margin is None or margin is None or margin >= min_margin):
+            return "accept"
         return "review"
 
-    def _run_judge(self, queries: list[Query], indices: list[int], candidate_lists: dict[int, list[dict[str, Any]]],
+    def _run_judge(self, queries: list[Query], shortlists: dict[int, list[dict[str, Any]]],
                    run_dir: Path | None) -> dict[int, dict[str, Any]]:
-        if not indices:
+        if not shortlists:
             return {}
         cfg = self.config["judge"]
-        top_n = int(cfg["top_n"])
-        tasks = []
-        for i in indices:
-            shortlist = candidate_lists[i][:top_n]
-            tasks.append({
-                "text": queries[i].text, "context": queries[i].context,
-                "candidates": [self.concept_view(c["id"]) for c in shortlist],
-            })
-        if cfg["provider"] != "agent":
-            log(f"Asking the judge ({cfg.get('model') or cfg.get('model_path') or 'default local model'}) about {len(tasks)} strings ...")
-            assert self.judge is not None
-            return dict(zip(indices, self.judge.decide_many(tasks)))
-        return self._agent_judge(indices, tasks, run_dir)
+        tasks = [{"text": queries[i].text, "context": queries[i].context,
+                  "candidates": [self.concept_view(c["id"]) for c in shortlist]}
+                 for i, shortlist in shortlists.items()]
+        if cfg["provider"] == "agent":
+            return self._agent_judge(list(shortlists), tasks, run_dir)
+        log(f"Asking the judge ({cfg.get('model') or cfg.get('model_path') or 'default local model'}) "
+            f"about {len(tasks)} texts ...")
+        return dict(zip(shortlists, self.judge.decide_many(tasks)))
 
     def _agent_judge(self, indices: list[int], tasks: list[dict[str, Any]], run_dir: Path | None) -> dict[int, dict[str, Any]]:
         """Judge by file hand-off: write tasks for the host agent, read its answers back."""
@@ -633,7 +659,7 @@ class Mapper:
                     answered_tasks.append({"task_id": tid, "text": task["text"], "context": task.get("context"),
                                            "candidates": keyed, "answer": valid})
                     continue
-                except ValueError as exc:
+                except JudgeAnswerError as exc:
                     log(f"Warning: answer for task {tid} is invalid ({exc}); it stays open.")
             open_tasks.append({"task_id": tid, "text": task["text"], "context": task.get("context"),
                                "candidates": keyed})
@@ -653,96 +679,78 @@ class Mapper:
             log(f"{len(open_tasks)} judge tasks are waiting in {tasks_path}")
         return out
 
-    def _decide(self, result: dict[str, Any], candidates: list[dict[str, Any]], verdict: dict[str, Any] | None,
+    def _decide(self, result: dict[str, Any], candidates: list[dict[str, Any]], judged: dict[str, Any] | None,
                 ambiguous_exact: bool) -> None:
-        stage = "rerank" if self.stages["rerank"] else ("hybrid" if self.stages["hybrid"] else "similarity")
         score, margin = self._top(candidates)
         result["margin"] = margin
         if not candidates:
-            self._finish(result, "no_match", None, stage, None, "Retrieval returned no candidates.")
-            return
-        top = candidates[0]
-        runner = candidates[1] if len(candidates) > 1 else None
+            self._finish(result, "no_match", None, self.answer_stage, None, "Retrieval returned no candidates.")
+        elif judged is None:
+            self._decide_scored(result, candidates, score, ambiguous_exact)
+        elif judged["status"] == "ok":
+            result["flags"].extend(judged.get("flags", []))
+            self._decide_judged(result, candidates, judged, score)
+        else:  # pending, refused or failed: the best search result stands in, unsure
+            result["flags"].append(f"judge_{judged['status']}")
+            self._finish(result, "review", candidates[0]["id"], self.answer_stage, score,
+                         judged["rationale"] + " Showing the top retrieval candidate instead.")
 
-        if verdict is not None:
-            result["flags"].extend(verdict.get("flags", []))
-            if verdict["status"] == "ok":
-                result["confidence"] = verdict["confidence"]
-                result["relation"] = verdict["relation"]
-                chosen = verdict["concept_id"]
-                auto = verdict["confidence"] in self.judge_auto_accept
-                if "judge_votes_disagree" in result["flags"]:
-                    auto = False
-                if not self.judge_calibrated:
-                    result["flags"].append("judge_uncalibrated")
-                    verdict = {**verdict, "rationale": (verdict["rationale"] or "").rstrip() + (
-                        " (Marked unsure: the judge's confidence has not been checked on examples yet; "
-                        "`taxomap.py tune` does that.)")}
-                if chosen is None:
-                    if auto:
-                        self._finish(result, "no_match", None, "judge", score, verdict["rationale"])
-                    else:
-                        # "Nothing fits" is a decision too, and an unsure one deserves a second look
-                        # just like an unsure match: it may hide a concept the shortlist missed.
-                        result["flags"].append("judge_none_unsure")
-                        self._finish(result, "review", None, "judge", score, verdict["rationale"])
-                    result["trace"]["final"] = None
-                    return
-                chosen_score = next((c.get("score") for c in candidates if c["id"] == chosen), None)
-                self._finish(result, "matched" if auto else "review", chosen, "judge", chosen_score, verdict["rationale"])
-                result["matched_via"] = self._matched_via(
-                    next((c.get("row_id") for c in candidates if c["id"] == chosen), None))
-                return
-            result["flags"].append(f"judge_{verdict['status']}")
-            self._finish(result, "review", top["id"], stage, score,
-                         verdict["rationale"] + " Showing the top retrieval candidate instead.")
+    def _decide_judged(self, result: dict[str, Any], candidates: list[dict[str, Any]], judged: dict[str, Any],
+                       score: float | None) -> None:
+        """The judge answered. Its pick, or its "nothing fits", is final only at a trusted confidence level."""
+        result["confidence"], result["relation"] = judged["confidence"], judged["relation"]
+        # A vote that changed with the order of the candidates is never final, whatever its confidence.
+        final = judged["confidence"] in self.judge_auto_accept and "judge_votes_disagree" not in result["flags"]
+        rationale = judged["rationale"] or ""
+        if not self.judge_calibrated:
+            result["flags"].append("judge_uncalibrated")
+            rationale = rationale.rstrip() + (" (Marked unsure: the judge's confidence has not been checked on "
+                                              "examples yet; `taxomap.py tune` does that.)")
+        if judged["concept_id"] is None:
+            # "Nothing fits" is a decision too, and an unsure one deserves a second look just like
+            # an unsure match: it may hide a concept the shortlist missed.
+            if not final:
+                result["flags"].append("judge_none_unsure")
+            self._finish(result, "no_match" if final else "review", None, "judge", score, rationale)
             return
+        chosen = next(c for c in candidates if c["id"] == judged["concept_id"])
+        self._finish(result, "matched" if final else "review", chosen["id"], "judge", chosen.get("score"), rationale)
+        result["matched_via"] = self._matched_via(chosen.get("row_id"))
 
-        via = self._matched_via(top.get("row_id"))
-        result["matched_via"] = via
-        runner_text = ""
-        if runner is not None and runner.get("score") is not None:
-            runner_label = self.taxonomy.concepts[runner["id"]]["label"]
-            runner_text = f" Runner-up: '{runner_label}' ({runner['score']:.3f})."
+    def _decide_scored(self, result: dict[str, Any], candidates: list[dict[str, Any]], score: float | None,
+                       ambiguous_exact: bool) -> None:
+        """No judge answer: the top candidate, judged by the thresholds or by the estimate rule."""
+        top, stage, band = candidates[0], self.answer_stage, self._band(candidates)
+        via = result["matched_via"] = self._matched_via(top.get("row_id"))
         score_text = f"{score:.3f}" if score is not None else "n/a"
         if stage == "rerank":
-            why = f"Ranked first by the reranker (score {score_text})." + runner_text
+            why = f"Ranked first by the reranker (score {score_text})."
         else:
             method = "embedding similarity fused with keyword rank" if stage == "hybrid" else "embedding similarity"
-            why = f"Top candidate by {method} (cosine {score_text}" if self.config["retrieval"]["metric"] == "cosine" \
-                else f"Top candidate by {method} (score {score_text}"
-            why += f", matched on {via})." if via else ")."
-            why += runner_text
+            measure = "cosine" if self.config["retrieval"]["metric"] == "cosine" else "score"
+            why = f"Top candidate by {method} ({measure} {score_text}" + (f", matched on {via})." if via else ").")
+        runner = candidates[1] if len(candidates) > 1 else None
+        if runner is not None and runner.get("score") is not None:
+            why += f" Runner-up: '{self.taxonomy.concepts[runner['id']]['label']}' ({runner['score']:.3f})."
+
+        def finish(decision: str, rationale: str) -> None:
+            self._finish(result, decision, None if decision == "no_match" else top["id"], stage, score, rationale)
 
         if ambiguous_exact:
-            self._finish(result, "review", top["id"], stage, score,
-                         "Several concepts share this exact label; a person or the judge stage must choose. " + why)
-            return
-        band = self._band(candidates)
-        if not self.calibrated:
+            finish("review", "Several concepts share this exact label; a person or the judge stage must choose. " + why)
+        elif not self.calibrated:
             result["flags"].append("uncalibrated")
-            agreed = self._methods_agree(top, candidates)
-            if agreed:
+            accept, reason = self._estimate(top, candidates)
+            if accept:
                 result["flags"].append("estimated")
-                self._finish(result, "matched", top["id"], stage, score,
-                             why + f" Accepted without checked examples because {agreed}; "
-                             "this confidence is estimated, not measured.")
+                finish("matched", why + f" Confident without checked examples because {reason}; "
+                       "this confidence is estimated, not measured.")
             else:
-                self._finish(result, "review", top["id"], stage, score,
-                             why + " Not accepted automatically: no thresholds have been calibrated, and the "
-                             "search methods do not agree on one candidate.")
+                finish("review", why + f" Marked unsure: no examples have been checked yet, and {reason}.")
         elif band == "accept":
-            self._finish(result, "matched", top["id"], stage, score, why)
+            finish("matched", why)
         elif band == "reject":
-            self._finish(result, "no_match", None, stage, score,
-                         f"Best candidate '{self.taxonomy.concepts[top['id']]['label']}' scored {score_text}, "
-                         f"below the reject threshold {self.thresholds['reject_threshold']:.3f}.")
-            result["trace"]["final"] = None
+            finish("no_match", f"Best candidate '{self.taxonomy.concepts[top['id']]['label']}' scored {score_text}, "
+                   f"below the reject threshold {self.thresholds['reject_threshold']:.3f}.")
         else:
-            self._finish(result, "review", top["id"], stage, score, why + " Score or margin is in the uncertain band.")
-
-
-def as_queries(texts: list[str], contexts: list[str | None] | None = None) -> list[Query]:
-    contexts = contexts or [None] * len(texts)
-    return [Query(str(t) if t is not None else "", c) for t, c in zip(texts, contexts)]
-
+            finish("review", why + " Score or margin is in the uncertain band.")

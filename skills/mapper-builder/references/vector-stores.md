@@ -1,6 +1,6 @@
 # Vector stores
 
-Read this in step 4 when the user wants something other than the default local
+Read this in step 3 when the user wants something other than the default local
 store, or asks which store to use.
 
 ## Contents
@@ -35,6 +35,9 @@ taxonomies never reach.
 
 ## What every backend has in common
 
+- `taxomap.py export-skill` copies the index folder into the mapper. With a database
+  the vectors stay in the database, so the exported mapper works only where it can
+  reach it, with the same URL and key variables.
 - `taxomap.py index` **replaces** the collection, table or namespace named in the
   config with the freshly built index. Always give it a name that is used for nothing
   else. The pgvector backend refuses to replace a table it did not create; the other

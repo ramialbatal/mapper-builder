@@ -1,6 +1,6 @@
 # Operations
 
-Read this in step 10, or when the user asks about output formats, recurring runs,
+Read this in step 7, or when the user asks about output formats, recurring runs,
 cost, exchanging mappings with other tools, or calling the engine from code.
 
 ## Contents
@@ -23,20 +23,20 @@ Each `taxomap.py map` run writes a folder (`runs/<timestamp>-map`, or `--run-dir
 
 | Column | Content |
 |---|---|
-| `match_id`, `match_label`, `match_path` | The accepted concept. Filled only when `decision` is `matched` |
+| `match_id`, `match_label`, `match_path` | The confident answer. Filled only when `decision` is `matched` |
 | `decision` | `matched`, `review` or `no_match` |
-| `suggested_id`, `suggested_label` | For `review` rows: the best guess, waiting for a person. Empty for `matched` and `no_match` rows |
+| `suggested_id`, `suggested_label`, `suggested_path` | For `review` (unsure) rows: the best guess, waiting for a person. Empty for `matched` and `no_match` rows |
 | `stage` | Which rung decided: `alias`, `exact`, `similarity`, `hybrid`, `rerank`, `judge` |
 | `score`, `margin` | Score of the chosen concept on the scoring stage, and its lead over the best other candidate |
 | `confidence`, `relation` | From the judge: `high` / `medium` / `low`, and `exact` / `close` / `broader` / `narrower` |
 | `rationale` | Why: the judge's sentence, or a generated explanation of the score |
 | `matched_via` | Which text of the concept matched (label, a synonym, or the full description) |
-| `flags` | `uncalibrated`, `ambiguous_exact`, `judge_pending`, `judge_votes_disagree`, `judge_none_unsure`, `judge_refused`, `judge_error` |
+| `flags` | `uncalibrated`, `estimated`, `judge_uncalibrated`, `ambiguous_exact`, `judge_pending`, `judge_votes_disagree`, `judge_none_unsure`, `judge_refused`, `judge_error` |
 | `alt1_id`, `alt1_label`, `alt1_score`, ... | Runner-up candidates (`output.alternatives`) |
 
 Only rows with `decision = matched` should flow into downstream systems
 automatically, and the columns are laid out so that this happens by default: a
-consumer that reads `match_id` gets accepted answers and blanks, never a guess. An
+consumer that reads `match_id` gets confident answers and blanks, never a guess. An
 input column whose name collides with one of these gets the suffix `_input`.
 
 The engine writes CSV files as UTF-8 with a byte-order mark, so that Excel shows
@@ -99,7 +99,7 @@ Good habits:
   A jump in review or no-match share on a new batch means the incoming text changed
   (a new source, a new language, a new product line): look at the queue before
   trusting the batch.
-- **Spot-check auto-accepted rows.** Now and then run `taxomap.py audit --run-dir
+- **Spot-check confident rows.** Now and then run `taxomap.py audit --run-dir
   <run>`, have a person check the sample, and score it with `audit --scored`
   (`references/evaluation.md`). If more rows are wrong than the target precision
   allows, add them to the gold set and tune again.
@@ -133,7 +133,7 @@ Common when the data may not leave a server, or when the agent session has no ac
 to the production environment: set the project up on a sample, then hand over
 something that runs without the agent.
 
-1. Build and measure the project on a sample here (steps 1 to 8).
+1. Build and measure the project on a sample here (steps 1 to 6).
 2. Copy two folders to the other machine: the skill's `scripts/` folder (the engine;
    plain Python, no build step) and the project folder without `cache/`, `runs/` and
    `.env`. Keep `index/` if both machines use the same embedding model and the store
@@ -222,12 +222,13 @@ with load("path/to/project") as matcher:          # loads taxonomy, index and mo
 
 Every answer has the same keys. `status` is `matched`, `unsure` or `no_match`;
 `best_guess` is filled only for unsure answers (and stays `None` when the project
-discards unsure guesses). `estimated` is true when the match was
-accepted without checked examples. The same answers come from the CLI:
+discards unsure guesses). `estimated` is true when the match is confident
+without checked examples. The same answers come from the CLI:
 `taxomap.py match -c <project> "text" --json`, and `--stdin` reads one text per line.
 `taxomap.py export-skill -c <project> --dir <skills folder>` writes the mapper as its
-own self-contained skill folder (`SKILL.md`, `scripts/`, `mapper/`), so any agent can
-call it later, on this machine or another one.
+own skill folder (`SKILL.md`, `scripts/`, `mapper/`), so any agent can call it later,
+on this machine or another one. With a vector database the vectors stay in it, and
+the exported mapper needs access to it.
 
 For full detail (every candidate and score), use the engine directly:
 
@@ -236,11 +237,11 @@ import sys
 sys.path.insert(0, "/absolute/path/to/mapper-builder/scripts")
 
 from taxomap_core.config import load_config
-from taxomap_core.engine import Mapper, as_queries
+from taxomap_core.engine import Mapper, Query
 
 mapper = Mapper(load_config("path/to/project"))        # loads taxonomy, index and models once
-results = mapper.map(as_queries(["team leadership skills", "forklift driving"],
-                                contexts=[None, "Licensed for forklift driving"]))
+results = mapper.map([Query("team leadership skills"),
+                      Query("forklift driving", context="Licensed for forklift driving")])
 for r in results:
     print(r["text"], r["decision"], r["concept_id"], r["label"], r["score"], r["rationale"])
 mapper.close()
@@ -248,7 +249,7 @@ mapper.close()
 
 Each result is a dict with `text`, `context`, `decision`, `concept_id`, `label`,
 `path`, `stage`, `score`, `margin`, `confidence`, `relation`, `rationale`,
-`matched_via`, `flags` and `candidates`. `concept_id` is the accepted concept when
+`matched_via`, `flags` and `candidates`. `concept_id` is the confident answer when
 `decision` is `matched` and only a suggestion when it is `review`: check `decision`
 before using it. Keep one `Mapper` alive and pass strings in batches; creating it
 per string reloads everything.
@@ -298,7 +299,7 @@ remote collection with identical content).
   several meanings, list it as a synonym of each concept it can stand for; the
   engine then leaves the choice to the judge or a reviewer.
 - **Verification status.** The local, Qdrant, Chroma and PostgreSQL backends and
-  local models (`fastembed`, `sentence-transformers`) are covered by tests against
+  the default local models (`fastembed`) are covered by tests against
   the real software, and Pinecone against its local emulator. Hosted APIs (OpenAI,
   Voyage, Cohere, Gemini, Jina, Mistral, Claude, Pinecone cloud) are tested against
   local mocks of their documented request and response shapes, not against the live

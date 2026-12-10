@@ -20,7 +20,7 @@ python -m pytest
 ```
 
 Optional backends are tested when their package is installed (`qdrant-client`,
-`chromadb`, `anthropic`, `fastembed`, `sentence-transformers`) and skipped otherwise. To run the
+`chromadb`, `anthropic`, `fastembed`) and skipped otherwise. To run the
 PostgreSQL tests, start a pgvector container and set `TAXOMAP_TEST_PG_URL`:
 
 ```bash
@@ -65,5 +65,5 @@ TAXOMAP_TEST_PG_URL=postgresql://postgres:postgres@localhost:5432/postgres pytho
    `CHANGELOG.md`. A test checks that the four agree.
 2. Run the tests.
 3. Build the upload archive: `cd skills && zip -r ../mapper-builder.zip mapper-builder -x "*/__pycache__/*"`.
-4. Tag (`git tag v0.1.0 && git push --tags`) and attach `mapper-builder.zip` to the
+4. Tag (`git tag v<version> && git push --tags`) and attach `mapper-builder.zip` to the
    GitHub release.

@@ -1,6 +1,6 @@
 # Embedding models
 
-Read this in step 3. Pick one block, paste it into `taxomap.yaml` under `embedding:`,
+Read this in step 2. Pick one block, paste it into `taxomap.yaml` under `embedding:`,
 have the user set the key variable, then run `taxomap.py status -c <project> --live`.
 
 Model names were last checked on 2026-12-08. Providers rename and retire models
@@ -26,7 +26,7 @@ noted.
 There is no best model in general, only on the user's data. Public leaderboards
 measure document search, which is a different task from matching short strings to
 short labels. So choose a sensible first candidate with the table, and if quality
-matters, evaluate a second candidate on the gold set (step 6) and keep the winner.
+matters, evaluate a second candidate on the gold set (step 4) and keep the winner.
 Switching costs one re-index.
 
 | Constraint | First candidate |
@@ -209,9 +209,10 @@ is not on it. For any other model use `sentence-transformers` below. Query and
 document handling is the model's own; an explicit `query_prefix` or `document_prefix`
 in the config wins.
 
-Measured on a laptop-class CPU: 11,169 texts (the 5,595 categories of Google's
+Measured on a 4-core cloud machine: 11,169 short texts (the 5,595 categories of Google's
 product taxonomy with their paths) were embedded in 46 seconds with
-`bge-small-en-v1.5`, and on 24 product titles (labeled by an AI agent, so
+`bge-small-en-v1.5` (long descriptions are several times slower: ESCO's 90,000 names
+and descriptions took 35 minutes), and on 24 product titles (labeled by an AI agent, so
 indicative only) the right category was ranked first for 75% and was in the top ten
 for all of them. The spelling-only baseline at the end of this page reached 42% and
 67% on the same titles.

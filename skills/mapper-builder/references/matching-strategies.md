@@ -1,6 +1,6 @@
 # Matching strategies
 
-Read this in step 7, before enabling the reranker or the judge, and whenever the user
+Read this in step 2, before enabling the reranker or the judge, and whenever the user
 asks how a decision was made.
 
 Model names were last checked on 2026-12-08.
@@ -11,6 +11,7 @@ Model names were last checked on 2026-12-08.
 - [Free rungs: aliases, exact match, keyword fusion](#free-rungs)
 - [Reranker](#reranker)
 - [LLM judge](#llm-judge)
+- [Local judge, in-process (no key, no server)](#local-judge-in-process-no-key-no-server)
 - [Agent as judge (no API key)](#agent-as-judge-no-api-key)
 - [Controlling judge cost](#controlling-judge-cost)
 - [Comparing strategies fairly](#comparing-strategies-fairly)
@@ -191,8 +192,8 @@ categories; when the item belongs in the category, use relation exact").
 Decisions: until `tune` has checked the judge on examples, every choice becomes
 `review` with the judge's pick as the suggestion (flag `judge_uncalibrated`). After
 that, a choice with a confidence level `tune` found reliable (or one listed by hand
-in `judge.auto_accept`) becomes `matched`; other choices stay `review`. NONE follows the same rule: with an accepted confidence it becomes
-`no_match`, otherwise the row goes to review flagged `judge_none_unsure`, with
+in `judge.auto_accept`) becomes `matched`; other choices stay `review`. NONE follows
+the same rule: at a trusted confidence level it becomes `no_match`, otherwise the row goes to review flagged `judge_none_unsure`, with
 "no entry fits" as the suggestion a person confirms or corrects. An unsure "nothing
 fits" is exactly the case where the right entry may sit just outside the shortlist.
 
@@ -228,7 +229,8 @@ judge:
 ```
 
 For any other provider, use the chat model name from its own model list.
-`judge.effort` and `judge.max_tokens` are read by the `anthropic` provider only; an
+`judge.effort` is read by the `anthropic` provider only, `judge.max_tokens` by
+`anthropic` and `llama-cpp`; an
 OpenAI-compatible server gets such settings through `extra_body`, under whatever
 names that server uses.
 
@@ -290,8 +292,9 @@ Any GGUF repository on Hugging Face works (`model` plus `file`). A smaller model
 as `unsloth/Qwen3.5-2B-GGUF` (`file: "*Q4_K_M.gguf"`, ~1.3 GB) downloads faster.
 Checked by hand on four test cases (a TV, a warranty that fits no category, "PM"
 with context, a French press), both models answered all four correctly, including
-"none of these" for the warranty. On a 4-core cloud machine each answer took about
-15 seconds with the 4B model; a recent laptop is faster and a GPU much faster. The
+"none of these" for the warranty. On a 4-core cloud machine each answer took 15 to
+30 seconds with the 4B model (longer entries are slower); a recent laptop is faster
+and a GPU much faster. The
 judge only sees texts not settled by a remembered answer or an exact name, once per
 distinct text, and its answers are cached.
 
@@ -324,6 +327,10 @@ round, or on next month's file) only lists tasks that were never answered.
 `judge_tasks.jsonl` is a to-do list that shrinks to empty; the run folder also keeps
 `judge_tasks_answered.jsonl`, every answered task exactly as it was shown together
 with the answer, so a decision can be audited later.
+
+`tune` cannot check an agent judge's confidence levels (it would need your answers on
+every example), so its answers stay unsure unless `judge.auto_accept` lists the levels
+to trust, for example `[high]`. A mapper with this judge cannot be exported as a skill.
 
 Rules for doing this honestly:
 

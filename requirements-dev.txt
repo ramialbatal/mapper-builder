@@ -5,4 +5,4 @@ pytest>=8
 openpyxl>=3.1
 rdflib>=6.0
 # Optional, exercised when present:
-# qdrant-client  chromadb  psycopg[binary]  anthropic  fastembed  sentence-transformers  pinecone
+# qdrant-client  chromadb  psycopg[binary]  anthropic  fastembed  pinecone

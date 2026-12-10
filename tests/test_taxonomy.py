@@ -239,7 +239,7 @@ def test_add_synonyms_merges_without_touching_the_source():
                                       {"id": "9", "synonyms": "ghost"}, {"id": "2", "synonyms": ""}])
     assert outcome == {"added": 2, "concepts": 1, "unknown_ids": ["9"]}
     assert concepts[0]["synonyms"] == ["SUV", "4x4"] and concepts[1]["synonyms"] == []
-    with pytest.raises(TaxomapError, match="needs the columns 'id' and 'synonyms'"):
+    with pytest.raises(TaxomapError, match="no column named 'id' or 'synonyms'"):
         add_synonyms(concepts, [{"code": "1", "names": "x"}])
 
 

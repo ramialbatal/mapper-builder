@@ -147,7 +147,8 @@ class Handler(BaseHTTPRequestHandler):
             return "I think it is probably the second one."
         text = re.search(r"<text>\n(.*?)\n</text>", user, flags=re.DOTALL).group(1)
         candidates = re.findall(r"^\[(C\d+)\] (.*?)  \(id: .*?\)\n((?:    .*\n?)*)", user, flags=re.MULTILINE)
-        if mode == "none" or not candidates:
+        assert candidates, "the mock could not read the candidates in the judge prompt"
+        if mode == "none":
             answer = {"choice": "NONE", "relation": "none", "confidence": "high", "rationale": "Nothing fits."}
         elif mode == "first":
             answer = {"choice": "C1", "relation": "exact", "confidence": "high", "rationale": "First."}
