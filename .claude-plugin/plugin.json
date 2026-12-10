@@ -1,7 +1,7 @@
 {
   "name": "mapper-builder",
-  "version": "0.4.0",
-  "description": "Build mappers: an agent skill that turns messy text into the matching entry of your list (taxonomy, code list or your own categories), one text or a batch. Seven quick questions, local by default, no API key. Each mapper is saved as its own skill any agent can call.",
+  "version": "0.5.0",
+  "description": "Standardise messy data fields before you count or analyse them: an agent skill that builds mappers, turning messy text (receipt lines, product names, job titles, diagnoses...) into the matching entry of your list or hierarchy. Five quick questions per field, local by default, no API key. Each mapper is saved as its own skill any agent can call.",
   "author": {
     "name": "ramialbatal",
     "url": "https://github.com/ramialbatal"
@@ -11,6 +11,8 @@
   "license": "MIT",
   "keywords": [
     "mapper",
+    "data-standardization",
+    "product-categorization",
     "text-normalization",
     "entity-linking",
     "taxonomy",

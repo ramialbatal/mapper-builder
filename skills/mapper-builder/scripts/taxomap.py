@@ -13,6 +13,7 @@ automatically) or `python scripts/taxomap.py <command>` after
 `pip install numpy pyyaml`.
 
 Typical order:
+  profile   find the columns of a data file worth standardising
   init      create a project folder with a taxomap.yaml config
   inspect   look at a source file and guess which column is what
   ingest    convert the taxonomy source into taxonomy.jsonl
@@ -98,6 +99,28 @@ def cmd_init(args: argparse.Namespace) -> None:
          f"  taxomap.py inspect <taxonomy-file>\n"
          f"  taxomap.py ingest -c {target} --source <taxonomy-file> --id-col ... --label-col ...\n"
          f"(-c takes the project folder or the taxomap.yaml inside it.)")
+
+
+def cmd_profile(args: argparse.Namespace) -> None:
+    from taxomap_core.profile import profile_columns
+    from taxomap_core.tabular import read_records
+
+    records = read_records(args.input, sheet=args.sheet, records_path=args.records_path)
+    if args.columns:
+        wanted = [c.strip() for c in args.columns.split(",") if c.strip()]
+        missing = [c for c in wanted if records and c not in records[0]]
+        if missing:
+            raise TaxomapError(f"No column {', '.join(missing)} in {args.input}")
+        records = [{c: r.get(c) for c in wanted} for r in records]
+    columns = profile_columns(records)
+    rows = [{"column": c["column"], "filled": c["filled"], "different values": c["distinct"],
+             "worth standardising": "yes" if c["suggest"] else "no", "why": c["reason"],
+             "examples": " | ".join(c["variant_examples"] or c["most_common"])[:90]} for c in columns]
+    text = [f"{args.input}: {len(records)} rows", "", _table(rows)]
+    if any(c["suggest"] for c in columns):
+        text += ["", "Columns marked yes hold names of things written in many ways: grouping or counting "
+                     "them as they are splits one thing into several. Offer to standardise them."]
+    emit(args, {"rows": len(records), "columns": columns}, "\n".join(text))
 
 
 def cmd_inspect(args: argparse.Namespace) -> None:
@@ -931,6 +954,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("init", cmd_init, "Create a project folder with a commented taxomap.yaml.", config=False)
     p.add_argument("--dir", default="taxomap", help="project folder to create")
     p.add_argument("--force", action="store_true", help="overwrite an existing taxomap.yaml")
+
+    p = add("profile", cmd_profile, "Find the columns of a data file that are worth standardising.", config=False)
+    p.add_argument("--input", required=True, help="CSV, TSV, JSON, JSONL, XLSX or Parquet file of the user's data")
+    p.add_argument("--columns", help="comma-separated columns to look at (default: all)")
+    p.add_argument("--sheet", help="Excel sheet name")
+    p.add_argument("--records-path", help="dotted key of the record list inside a JSON file")
 
     p = add("inspect", cmd_inspect, "Show the columns of a file and guess their roles.", config=False)
     p.add_argument("file", help="local file or http(s) URL")

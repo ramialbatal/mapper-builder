@@ -2,10 +2,11 @@
 
 <img src="docs/banner.svg" alt="mapper-builder: build a mapper that turns any text into the matching entry of your list" width="760">
 
-**An agent skill that builds mappers. A mapper takes a messy text and returns the
-matching entry of your list: one text in, one entry out, or a whole batch.**
+**An agent skill that standardises messy data fields. It builds mappers: each takes a
+messy text and returns the matching entry of your list or hierarchy, one text or a
+whole batch, so your counts and analyses are right.**
 
-<sub>Also called: text normalization, entity linking, taxonomy mapping, code mapping, data reconciliation, semantic matching, ontology matching.</sub>
+<sub>Also called: data standardization, text normalization, product categorization, entity linking, taxonomy mapping, code mapping, data reconciliation, semantic matching, ontology matching.</sub>
 
 [![CI](https://github.com/ramialbatal/mapper-builder/actions/workflows/ci.yml/badge.svg)](https://github.com/ramialbatal/mapper-builder/actions/workflows/ci.yml)
 [![skills.sh](https://skills.sh/b/ramialbatal/mapper-builder)](https://skills.sh/ramialbatal/mapper-builder)
@@ -18,23 +19,27 @@ matching entry of your list: one text in, one entry out, or a whole batch.**
 
 ## What it does
 
-You have messy texts and a fixed list they should match:
+Your data names the same thing in many ways, and a fixed list or hierarchy says what
+the things are:
 
 | Messy text | Your list | Mapper output |
 |---|---|---|
-| `"sr. sw eng"` | job titles (O*NET, ESCO, your own) | `15-1252.00 Software Developers` |
-| `"k8s"` | skills | `Container orchestration` |
-| `"HR & People"` | departments | `Human Resources` |
-| `"not enough exp."` | your 10 rejection reasons | `R03 Insufficient experience` |
+| `"SEMI SKMD MLK 2PT"` (a receipt line) | a supermarket's categories | `Dairy > Milk > Semi-skimmed milk` |
+| `"loo roll"` (a shopping list) | the same categories | `Household > Toilet roll` |
 | `"55in oled tv"` | product categories | `404 Televisions` |
+| `"sr. sw eng"` | job titles (O*NET, ESCO, your own) | `15-1252.00 Software Developers` |
+| `"chest pain, unspec."` | diagnoses (ICD-10) | `R07.9 Chest pain, unspecified` |
+| `"not enough exp."` | your 10 rejection reasons | `R03 Insufficient experience` |
 
-Tell your agent what you want to map. It asks you **seven quick questions** (your list,
-the embedding model, an optional reranker and AI judge, and a few more), builds the mapper, tests it,
-and saves it as **a skill of its own**. Every answer has a suggested default that runs on
-your computer, free, with no API key.
+Ask your agent to analyse your data, from a file, a database or anything else. When a
+field it is about to count or group is written in many ways, it offers to standardise
+it first, in two lines, and you say yes or no. For each field, it asks **five quick
+questions** (your list, how accurate versus fast, and a few more), prepares the list
+once, and saves the result as **a mapper skill** that any agent can reuse later. Every
+answer has a suggested default that runs on your computer, free, with no API key.
 
-Build one mapper per list. Five lists means five mappers, and your agent picks the
-right one by name.
+One mapper per field: receipt items, store names and job titles make three mappers,
+and your agent picks the right one by name.
 
 ## What you get
 
@@ -111,6 +116,8 @@ Needs Python 3.10+. With [uv](https://docs.astral.sh/uv/) nothing else to instal
 
 ## Example requests
 
+- "Here are a year of grocery receipts: what do people buy most, by category?"
+- "Count our suppliers by country; the names are a mess in the purchases table."
 - "Map the job titles in `applicants.csv` to O*NET."
 - "Reconcile these rejection notes to our 10 standard reasons."
 - "Normalize department names across our three HR systems."

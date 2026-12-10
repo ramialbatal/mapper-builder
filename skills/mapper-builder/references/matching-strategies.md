@@ -92,7 +92,7 @@ The reranker sees the string (plus the context column when given) and each
 candidate's card: label, synonyms, definition and path. It re-scores the top
 `rerank.top_n` candidates (default 25).
 
-Default, local, no key (question 3b). ONNX through fastembed, no PyTorch; the model
+Default, local, no key (question 2b). ONNX through fastembed, no PyTorch; the model
 (about 0.6 GB, multilingual) downloads on first use:
 
 ```yaml
@@ -269,7 +269,7 @@ dropped.
 
 ## Local judge, in-process (no key, no server)
 
-The default judge (question 4b). A GGUF model runs inside the engine through
+The default judge (question 2c). A GGUF model runs inside the engine through
 `llama-cpp-python`; the answer is constrained to the JSON schema by a grammar, so it
 is always valid. Needs `llama-cpp-python` and `huggingface-hub` (`uv run --with
 llama-cpp-python --with huggingface-hub ...`); on some machines the install compiles

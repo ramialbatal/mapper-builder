@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.5.0
+
+The skill now starts from the user's data, not from a mapping request.
+
+- Step 0: when an agent is about to count, group or analyse a text field that names
+  the same thing many ways (receipt lines, product names, job titles, suppliers...),
+  it offers to standardise the field first, in a few lines, and the user says yes or
+  no. Fields are then set up one at a time, each with its own mapper.
+- New `profile` command: lists the columns of a data file, how many different values
+  each has, which are spelled several ways, and which look worth standardising.
+- Five questions per field instead of seven: the embedding model, reranker and judge
+  are one question (fast, more accurate, most accurate pick, other models), and
+  candidate counts are set from the list size instead of asked. From the second field
+  on, "same choices as before?" skips the rest.
+- Mapping a field works on its distinct values; the lookup table is joined back for
+  the analysis, with hierarchy paths for roll-ups. `mappers/fields.md` records which
+  mapper belongs to which field.
+- Docs and examples cover retail and groceries, diagnoses and other lists, flat or
+  hierarchical, not only jobs and skills.
+
 ## 0.4.0
 
 Found while testing a mapper on 304 everyday skills against ESCO's 10,715 skills: the

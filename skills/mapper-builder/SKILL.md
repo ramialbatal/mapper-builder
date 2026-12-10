@@ -1,18 +1,22 @@
 ---
 name: mapper-builder
-description: Builds a mapper, a small reusable skill that takes any text and returns the matching entry of a fixed list (taxonomy, ontology, code list, controlled vocabulary or a hard-coded list of categories), for one text or a whole batch. Use when the user wants to map, match, normalize, standardize, reconcile, code, classify or link job titles, skills, departments, product names, diagnoses, rejection reasons, survey answers or any messy column to ESCO, O*NET, ICD, SNOMED, NAICS, HS codes, product categories or an internal list, even if the user never says taxonomy or mapper. Asks seven quick questions (embedding model, optional reranker and AI judge, local by default with no API key), builds and measures the matcher with bundled scripts, and exports it as its own skill folder that Claude, Codex or any agent can call later. Also for entity linking, semantic matching against a fixed list, or an embedding + rerank + LLM-judge pipeline.
+description: Standardises messy data fields by building mappers, small reusable matchers that turn any text into the matching entry of a reference list or hierarchy (taxonomy, code list, product catalogue, your own categories). Use when data is about to be grouped, counted or analysed and a text field spells the same thing many ways, such as receipt lines, shopping lists, product names, job titles, skills, diagnoses, survey answers, departments, suppliers. Suggest it even if the user never says standardise, map or taxonomy. Also when the user asks to map, match, normalise, reconcile, code, classify or link texts to a standard such as a retailer's or GS1 product categories, ESCO, O*NET, ICD, SNOMED, NAICS, HS codes or an internal list. Offers itself in two lines, then sets up one mapper per field with five quick questions (local by default, no API key), marks every answer confident or unsure, and saves each mapper as a skill any agent can call later.
 license: MIT
 compatibility: Requires Python 3.9+ and a shell (the default local models need 3.10+). Core dependencies are numpy and pyyaml (resolved automatically with uv, or pip install). Network access is needed only for the one-time download of local models, for online models, vector databases or taxonomy URLs.
 metadata:
-  version: "0.4.0"
+  version: "0.5.0"
 ---
 
 # Mapper Builder
 
-Build a **mapper**: a small skill that takes a text and returns the matching entry of a
-fixed list (one text or a batch in, the same number of answers out). Each run of this
-skill produces one mapper; a user can have several (job titles, skills, departments,
-rejection reasons...), and any agent picks the right one by its name.
+Standardise the messy fields in a user's data so they can be grouped, counted and
+analysed. Each field gets a **mapper**: a small skill that takes a text and returns the
+matching entry of a reference list (one text or a batch in, the same number of answers
+out). The list can be flat (10 rejection reasons) or a hierarchy (a supermarket's
+aisles > shelves > products, ICD chapters > codes). A user can have several mappers
+(receipt items, store names, job titles, diagnoses...), and any agent picks the right
+one by its name. Built once, a mapper is reused on files, databases, streams or a
+single text.
 
 The work is split in two. The bundled engine (`scripts/taxomap.py`) does everything
 deterministic: ingesting the taxonomy, embedding, searching, reranking, calling a
@@ -49,7 +53,7 @@ what the mapper needs out of it.
 
 These exist because each one prevents a common way this kind of project goes wrong.
 
-- **The user makes every choice; you make it quick.** Ask the seven questions below,
+- **The user makes every choice; you make it quick.** Ask the five questions below,
   in plain words, with the suggested option marked. Do what they pick. Do not infer
   the pipeline from their goals and do not switch a step on or off without asking.
 - **Facts you can see, you do not ask.** The texts, their language, the columns of a
@@ -90,66 +94,94 @@ Summaries print to stdout, progress to stderr. Add `--json` to parse a result. A
 state lives in one project folder (default `./taxomap/`), passed with `-c <folder>`;
 `taxomap.yaml` in it is the only file you edit.
 
-## The seven questions
+## Step 0: offer standardisation
 
-Usually the skill is called in the middle of a task ("read this data, pull out the
-job titles, map them to ESCO"). Take the texts, the taxonomy and the goal from that
-request and from your own earlier steps; if the texts exist only in memory, write
-them to a CSV yourself. Then say in one line what is happening, for example
-"Mapping these 4,000 job titles to ESCO needs a matcher; I'll set one up with you. A
-few quick choices first.", and ask.
+Usually nobody asks for this skill by name. You are reading a user's data (a file, a
+database table, an export, texts typed or scanned) to count, group or analyse it, and
+some text fields name the same thing in many ways: `SEMI SKMD MLK 2PT`, `semi-skimmed
+milk 2pt` and `Semi skimmed milk 2 pints` are one product; `Sr SW Eng` and `senior
+software engineer` are one job. Counting them as they are gives wrong numbers.
+
+**Find the fields.** For a file, run:
+
+```bash
+"$TAXOMAP" profile --input <data-file>
+```
+
+It lists each column with how many different values it has, which ones are spelled in
+several ways, and whether it looks worth standardising (short names of things, not
+ids, numbers, dates or long notes). For a database, query it yourself: the number of
+distinct values per text column, and its most frequent values. A field that holds
+several items per cell (`python; sql; excel`) is split into one item per row first.
+
+**Offer it, once, in a few lines.** Name each field, its number of different values,
+and the reference list you would map it to (a known standard, the user's own list, or
+"tell me which list"). For example:
+
+> I can standardise some fields first, so the counts are right:
+> - **item**: 4,812 different texts for products → a supermarket category list
+> - **store**: 63 spellings of store names → your list of 9 stores
+>
+> First time only: 5 quick questions per field and a few minutes to prepare each list.
+> Then it is instant, and each answer is marked confident or unsure.
+>
+> a) Yes, standardise these fields   b) No, analyse the data as it is
+
+If the user says no, carry on with their task and do not offer again in this
+conversation. If yes, set up the fields **one at a time** ("Field 1 of 2: item"), each
+in its own project folder (`mappers/<field>/`), then return to the user's original
+task using the standardised values.
+
+Before each field, say how long its preparation takes. The index embeds every name,
+synonym and description once, about 2,500 a minute on a 4-core laptop with the default
+model: a 50-entry list is instant, a 5,000-product catalogue about 5 minutes, ESCO's
+10,715 skills (90,000 names) about 35 minutes. Only the first time: it is saved.
+
+When the user already asked for a mapping ("map these job titles to ESCO"), skip the
+offer and go straight to the questions.
+
+## The five questions
+
+Take the texts, the reference list and the goal from the conversation and from your
+own earlier steps; if the texts exist only in memory, write them to a CSV yourself.
 
 Ask with the harness's question tool when it has one (several questions per call
 where it allows), otherwise as a short numbered list the user can answer in one reply
 ("1a, 2a, 3b ..." or "all suggested"). Skip a question the request already answers.
 A follow-up comes only after the option that needs it. Values in `<...>` come from
 the data. If the user says "you decide", take every suggested option and say so in
-the summary.
+the summary. From the second field on, ask first "Same choices as for <first field>?
+a) yes b) choose again", and ask only question 1 if yes.
 
-**1. Which taxonomy (the reference list your texts should be matched to) do you want to use?**
+**1. Which reference list should <field> be matched to?**
 - a) A file on this computer. Follow-up: "What's the file path?"
-- b) A link to the file or to the website that publishes it. Follow-up: "Paste the link." You download it.
-- c) A known standard (ESCO, ICD-10, O*NET...). Follow-up: "Which one?" You find the official source.
-- d) Not sure. Follow-up: "Describe what you need." Suggest two to four taxonomies, one line each (what it covers, size, license), and let the user pick.
+- b) A link to the file, or to a website that publishes the list (a retailer's category pages, a standards body). Follow-up: "Paste the link." You download it.
+- c) A known standard (GS1 product categories, ESCO, ICD-10, O*NET...). Follow-up: "Which one?" You find the official source.
+- d) Not sure. Follow-up: "Describe what you need." Suggest two to four lists, one line each (what it covers, size, license), and let the user pick.
 
-**2. Which embedding model (compares texts by meaning) should we use?**
-- a) Our default: free, runs on this computer, nothing to set up ← suggested
-- b) A Hugging Face model, run on this computer. Follow-up: "Paste the model link."
-- c) An online service. Follow-up: "Paste the URL and the model name." Then the key.
+**2. How should the matching work?**
+- a) Fast: meaning and keyword search, our default, free, runs on this computer ← suggested
+- b) More accurate: also a reranker that double-checks the top candidates (about 1 to 2 s per text on this computer)
+- c) Most accurate pick: a reranker and an AI judge that picks the answer and says why (15 to 30 s per text on this computer, about 1 s with an online model)
+- d) Other models: a Hugging Face model or an online service. Follow-up: "For which part (search, reranker, judge), and which model? Paste the link, or the URL and model name." Then the key, if one is needed.
 
-**3. Add a reranker (double-checks the order of the top candidates)?**
-- a) No, faster ← suggested
-- b) Yes, our default: free, runs on this computer, nothing to set up
-- c) Yes, a Hugging Face model, run on this computer. Follow-up: "Paste the model link."
-- d) Yes, an online service (Cohere, Voyage, Jina or another). Follow-up: "Paste the URL and the model name." Then the key.
-
-If yes, follow-up: "How many top results should the reranker reorder? a) <25> (suggested for <N> entries) b) another number"
-
-**4. Add an AI judge (picks the final answer and says why)?**
-- a) No, fastest ← suggested
-- b) Yes, our default: free, runs on this computer, nothing to set up
-- c) Yes, a Hugging Face model, run on this computer. Follow-up: "Paste the model link."
-- d) Yes, a model service by URL: online, or Ollama or LM Studio on this computer. Follow-up: "Paste the URL and the model name." Then the key, if one is needed.
-
-If yes, follow-up: "How many top results should the judge choose from? a) <10> (suggested for <N> entries) b) another number"
-
-**5. Can you check about 50 examples, so we can measure accuracy?**
+**3. Can you check about 50 examples, so we can measure accuracy?**
 - a) Yes: you get a file with our suggestions, and you correct them
 - b) Skip: no accuracy figure ← suggested for quick analytics
 
-**6. What should happen to matches the tool isn't sure about?**
-- a) Keep them, marked "unsure" with a score, so you can filter later ← suggested
-- b) Discard them: those texts stay unmatched
-
-**7. How sure should the tool be before it accepts a match on its own?** *(Only if 5 is yes. It can be changed any time later.)*
+**4. How sure should the tool be before it labels an answer confident?** *(Only if 3 is yes. It can be changed any time later.)*
 - a) 95% ← suggested
-- b) 90%: more automatic matches, a few more mistakes
+- b) 90%: more confident answers, a few more mistakes
 - c) 99%: fewer mistakes, more marked "unsure"
 
-What the answers set, and the suggested numbers, are in `references/questions.md`:
-read it before writing the config. Everything not asked (where the index is stored,
-how many candidates search keeps, how entries are described) uses the defaults and is
-listed in the summary, where the user can change it.
+**5. What should happen to answers the tool isn't sure about?**
+- a) Keep the best guess, marked "unsure", so you can filter or check later ← suggested
+- b) Leave those texts unmatched
+
+What the answers set, the candidate counts and the suggested numbers are in
+`references/questions.md`: read it before writing the config. Everything not asked
+(where the index is stored, how many candidates each step sees, how entries are
+described) uses the defaults and is listed in the summary, where the user can change it.
 
 Stop only for: a price, before spending money with an online service (`index
 --dry-run` gives the size); a Hugging Face model that needs to run its own code
@@ -159,18 +191,22 @@ where you offer the online option instead.
 ## Workflow
 
 ```
-- [ ] 1. Taxonomy: get it, inspect, ingest (question 1)
-- [ ] 2. Models: write the choices into taxomap.yaml (questions 2 to 4)
+- [ ] 0. Find the fields worth standardising and offer it (skip if the user asked)
+For each field:
+- [ ] 1. Reference list: get it, inspect, ingest (question 1)
+- [ ] 2. Models: write the choices into taxomap.yaml (question 2)
 - [ ] 3. Build the index and try a few real texts
-- [ ] 4. Checked examples, measured accuracy, confidence bar (questions 5 and 7)
-- [ ] 5. Unsure matches (question 6)
-- [ ] 6. Run on the user's texts
-- [ ] 7. Export the mapper skill and hand it over
+- [ ] 4. Checked examples, measured accuracy, confidence bar (questions 3 and 4)
+- [ ] 5. Unsure answers (question 5)
+- [ ] 6. Map the field's distinct values
+- [ ] 7. Save the mapper as a skill
+Then: back to the user's task with the standardised fields
 ```
 
 ### 1. Taxonomy
 
-`"$TAXOMAP" init --dir taxomap` creates the project with the default models already
+`"$TAXOMAP" init --dir mappers/<field>` creates the project (the examples below
+write `taxomap` for that folder) with the default models already
 set. Files (CSV, TSV, Excel, JSON, JSONL, Parquet, text with one entry per line) and
 URLs to them work directly. A database, an API, RDF/SKOS, OBO/OWL or a named standard
 has to be exported or downloaded first: `references/taxonomy-preparation.md` has the
@@ -203,7 +239,7 @@ did in the summary:
 
 ### 2. Models
 
-Write the answers to questions 2 to 4 into `taxomap.yaml`, using the blocks in
+Write the answer to question 2 into `taxomap.yaml`, using the blocks in
 `references/questions.md`. For anything beyond the defaults read
 `references/embedding-models.md` (Hugging Face and online embedding models: query and
 document prefixes, Azure, dimensions) or `references/matching-strategies.md` (rerankers
@@ -229,7 +265,7 @@ ingested, English model for another language) before going on.
 
 ### 4. Checked examples, accuracy and the confidence bar
 
-**If question 5 is yes:**
+**If question 3 is yes:**
 
 ```bash
 "$TAXOMAP" sample -c taxomap --input <texts-file> --column <col> -n 50
@@ -237,7 +273,7 @@ ingested, English model for another language) before going on.
 
 This writes `gold_draft.csv` with our suggestions. The user corrects `expected_id`: an
 entry id, several ids separated by `|` when more than one is right, or `NONE` when no
-entry fits. Then measure and set the bar chosen in question 7:
+entry fits. Then measure and set the bar chosen in question 4:
 
 ```bash
 "$TAXOMAP" eval -c taxomap --gold taxomap/gold.csv
@@ -256,11 +292,11 @@ the out-of-sample figure `tune` prints, with how many examples it rests on.
 If you helped fill in the examples, say that the figures measure agreement with you,
 not proven accuracy.
 
-**If question 5 is skipped:** nothing is measured, so confidence is estimated:
+**If question 3 is skipped:** nothing is measured, so confidence is estimated:
 
 - With a judge, every judge answer is unsure, with its pick as the best guess: a model's
   own confidence is not a measurement (small local models call nearly everything
-  "high"). Checking examples (question 5) is what lets its answers become final.
+  "high"). Checking examples (question 3) is what lets its answers become final.
 - Without a judge, a match is accepted only when embedding search, keyword search and
   the reranker (if on) all rank the same entry first with a clear lead over the next
   one (flag `estimated`). The lead was measured for the default models only; with
@@ -269,11 +305,16 @@ not proven accuracy.
 
 ### 5. Unsure matches
 
-Set `decision.unsure: keep` (question 6a, the default) or `discard` (6b). Keep writes
+Set `decision.unsure: keep` (question 5a, the default) or `discard` (5b). Keep writes
 the best guess and its score in separate `suggested_*` fields, never in the match
 fields, so an unconfirmed guess cannot be mistaken for a match.
 
-### 6. Run on the user's texts
+### 6. Map the field
+
+Map the field's **distinct values**, not every row: a million receipt lines often hold
+a few thousand different texts. For a database, export them with their counts
+(`SELECT item, count(*) AS n FROM receipts GROUP BY item`) to a CSV; for a file, `map`
+does this itself.
 
 ```bash
 "$TAXOMAP" map -c taxomap --input <texts-file> --column <col> --limit 50   # quick look
@@ -286,9 +327,17 @@ or no_match), `no_match.csv`, `review_queue.csv` (the unsure texts, most frequen
 first), `mappings.jsonl` and `report.md`. Summarize: share matched, unsure and
 unmatched, and which step answered how many.
 
-### 7. Hand over the mapper
+`mappings.csv` is a lookup table: original text → entry id, label, confident or
+unsure. With a hierarchy, the entry's full path is in `match_path` (`suggested_path`
+for unsure answers), so results can be rolled up a level (product → shelf → aisle). Join it to the data for the user's
+analysis: in the database (ask before creating a table such as `map_item`), or in a
+local copy with DuckDB or pandas. Report how many rows rest on unsure answers, so the
+user knows how solid each number is.
 
-Export the mapper as its own skill. This is the deliverable:
+### 7. Save the mapper
+
+Export the mapper as its own skill, so any agent can reuse it on the next file, table
+or text without setting anything up again:
 
 ```bash
 "$TAXOMAP" export-skill -c taxomap --dir <skills folder>
@@ -317,30 +366,36 @@ Add `--json` for a JSON object per text (`status` is `matched`, `unsure` or
 for a CSV. From Python: add `scripts` to `sys.path`, then
 `from taxomap_core.matcher import load` and `load("mapper").match("text")`.
 
-Finish with a short summary: where the mapper skill is, the choices made, what was
-set by default, accuracy (measured, or "estimated, not measured"), the share matched
-and unsure. For recurring runs, taxonomy updates, the review-and-learn loop, audits
+Add one line per field to `mappers/fields.md` (source, column, mapper skill name), so
+the next conversation knows which mapper belongs to which field.
+
+When every field is done, go back to the user's original task with the standardised
+fields. Finish with a short summary per field: where the mapper skill is, the choices
+made, what was set by default, accuracy (measured, or "estimated, not measured"), the
+share confident and unsure. For recurring runs, taxonomy updates, the review-and-learn loop, audits
 and SSSOM export, read `references/operations.md`.
 
 ## Returning to an existing project
 
-When a `taxomap.yaml` exists, run `"$TAXOMAP" status -c <folder>` first. It reports
+When `mappers/fields.md` or a `taxomap.yaml` exists, read it and run
+`"$TAXOMAP" status -c <folder>` first. It reports
 what is configured, whether the index is current and whether a confidence bar is set.
 Continue from the first step that is not done. To map new texts, just use `match` or
-`map`: nothing needs to be asked again.
+`map`: nothing needs to be asked again, and no offer is needed for a field that
+already has a mapper.
 
 ## When something looks wrong
 
 | Symptom | Likely cause and fix |
 |---|---|
-| Good candidates in `query`, but almost everything is unsure | No checked examples and no judge: confidence can only be estimated. Offer question 5 or a judge |
+| Good candidates in `query`, but almost everything is unsure | No checked examples: confidence can only be estimated. Offer question 3 |
 | Engine refuses to run: index does not match config | The model or the taxonomy changed. Run `index` again; unchanged text comes from the cache |
-| Candidates are all wrong for non-English text | English-only model. Pick a multilingual one (question 2) |
-| The top answer is often a near-miss sibling | Reranker or judge (questions 3 and 4); descriptions in the taxonomy help too |
+| Candidates are all wrong for non-English text | English-only model. Pick a multilingual one (question 2d) |
+| The top answer is often a near-miss sibling | Reranker or judge (question 2b or 2c); descriptions in the taxonomy help too |
 | Many texts map to a parent when a child was expected | Set `taxonomy.targets: leaves`, or give the judge guidance (`judge.guidance`) |
 | Results got worse after switching models | The confidence bar belongs to the old model. Run `eval` and `tune` again |
 | The local judge is slow | It runs on the CPU. Fewer candidates (`judge.top_n`), a smaller GGUF model, a GPU, or an online model |
-| `llama-cpp-python` will not install | Offer an online judge, or Ollama / LM Studio by URL (question 4d) |
+| `llama-cpp-python` will not install | Offer an online judge, or Ollama / LM Studio by URL (question 2d) |
 | A provider call fails | Read the engine's message: it names the setting or variable to fix. `status --live` tests each model |
 
 ## Reference files

@@ -11,10 +11,12 @@
     {
       "name": "mapper-builder",
       "source": "./",
-      "description": "Build mappers: an agent skill that turns messy text into the matching entry of your list (taxonomy, code list or your own categories), one text or a batch. Seven quick questions, local by default, no API key. Each mapper is saved as its own skill any agent can call.",
+      "description": "Standardise messy data fields before you count or analyse them: an agent skill that builds mappers, turning messy text (receipt lines, product names, job titles, diagnoses...) into the matching entry of your list or hierarchy. Five quick questions per field, local by default, no API key. Each mapper is saved as its own skill any agent can call.",
       "category": "data",
       "keywords": [
         "mapper",
+        "data-standardization",
+        "product-categorization",
         "text-normalization",
         "entity-linking",
         "taxonomy",

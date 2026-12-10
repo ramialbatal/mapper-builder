@@ -183,7 +183,7 @@ it impossible to know what helped.
 
 ## Without checked examples
 
-When the user skips the examples (question 5), nothing tells the engine which scores
+When the user skips the examples (question 3), nothing tells the engine which scores
 mean "right", so it estimates (`decision.without_examples: estimate`, the default):
 
 - Remembered answers and exact names are accepted as always.
@@ -216,7 +216,7 @@ That is a hard test: the right occupation came first for only 30% of titles.
 With the default reranker on, the agreement-plus-lead rule accepted 9% at 93%. On
 25 product titles against Google's product taxonomy it accepted 2, both right. So
 without examples, expect a small share of confident matches that are right most of
-the time, not a measured 95%. Say exactly that, and offer question 5 when the share
+the time, not a measured 95%. Say exactly that, and offer question 3 when the share
 or the stakes matter. Never quote these figures as the accuracy of the user's run.
 
 ## How much to trust a number

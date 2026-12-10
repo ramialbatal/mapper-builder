@@ -7,18 +7,23 @@ defaults; estimate mode; unsure rows kept), so the quick path changes almost not
 
 ## Contents
 
-- [1. Taxonomy](#1-taxonomy)
-- [2. Embedding model](#2-embedding-model)
-- [3. Reranker](#3-reranker)
-- [4. AI judge](#4-ai-judge)
+- [1. Reference list](#1-reference-list)
+- [2. How the matching works](#2-how-the-matching-works)
+  - [Embedding model](#embedding-model)
+  - [Reranker](#reranker)
+  - [AI judge](#ai-judge)
 - [Suggested candidate counts](#suggested-candidate-counts)
-- [5. Checked examples](#5-checked-examples)
-- [6. Unsure matches](#6-unsure-matches)
-- [7. Confidence bar](#7-confidence-bar)
+- [3. Checked examples](#3-checked-examples)
+- [4. Confidence bar](#4-confidence-bar)
+- [5. Unsure answers](#5-unsure-answers)
 - [Keys and secrets](#keys-and-secrets)
 - [What is not asked](#what-is-not-asked)
 
-## 1. Taxonomy
+## 1. Reference list
+
+Lists come flat (a column of names) or as a hierarchy (a parent column, a path such as
+`Food > Dairy > Milk`, or one column per level). A retailer's category tree from its
+website, a public standard or the user's own spreadsheet all work.
 
 | Answer | What you do |
 |---|---|
@@ -27,9 +32,21 @@ defaults; estimate mode; unsure rows kept), so the quick path changes almost not
 | c) Known standard | Find the official, current release (`references/taxonomy-preparation.md` lists where common standards are published), download it, check the license |
 | d) Not sure | From the description, suggest two to four candidates, one line each: what it covers, number of entries, license, language(s). Search the web if needed. Let the user pick, then continue as c) |
 
-## 2. Embedding model
+## 2. How the matching works
 
-**a) Default** (already written by `init`):
+| Answer | What to write |
+|---|---|
+| a) Fast | nothing: `init` already set the default embedding model, reranker and judge off |
+| b) More accurate | the reranker block below (default reranker) |
+| c) Most accurate pick | the reranker block and the AI judge block below (default models) |
+| d) Other models | the matching block below for the part the user named: a Hugging Face model or an online service |
+
+Candidate counts are not asked: set them from [the table below](#suggested-candidate-counts)
+and list them in the summary.
+
+### Embedding model
+
+**Default** (already written by `init`):
 
 ```yaml
 embedding:
@@ -41,7 +58,7 @@ English only. If the texts or the taxonomy are in another language, say so and s
 a multilingual model from `references/embedding-models.md` instead of the default.
 Needs the `fastembed` package (Python 3.10+); about 70 MB downloaded on first use.
 
-**b) Hugging Face model**: take the repository id from the link
+**Hugging Face model** (2d): take the repository id from the link
 (`https://huggingface.co/<org>/<model>` gives `<org>/<model>`). If fastembed provides it
 (`references/embedding-models.md` lists them), use `provider: fastembed`: no PyTorch.
 Otherwise `provider: sentence-transformers` (installs PyTorch, 1 to 2 GB, a few
@@ -50,7 +67,7 @@ minutes). Read the model card for query and document prefixes (E5: `query: ` and
 (a chat model pasted by mistake), say so. If loading needs `trust_remote_code: true`,
 ask first: it runs code from the repository.
 
-**c) Online service**: the user gives the URL and the model name. Most services follow
+**Online service** (2d): the user gives the URL and the model name. Most services follow
 the OpenAI format:
 
 ```yaml
@@ -65,45 +82,45 @@ Cohere and Gemini have their own providers; Azure needs `auth_header: api-key` a
 deployment name as model. `references/embedding-models.md` has each block. The user
 only gives the URL, model name and key; you set the rest.
 
-## 3. Reranker
+### Reranker
 
 ```yaml
 rerank:
   enabled: true
-  provider: fastembed        # b) default: BAAI/bge-reranker-v2-m3-int8, multilingual, ~0.6 GB
+  provider: fastembed        # default (2b, 2c): BAAI/bge-reranker-v2-m3-int8, multilingual, ~0.6 GB
   top_n: 25
 ```
 
-- **c) Hugging Face model**: `provider: cross-encoder`, `model: <org>/<model>` (needs
+- **Hugging Face model** (2d): `provider: cross-encoder`, `model: <org>/<model>` (needs
   `sentence-transformers`), or `provider: fastembed` if fastembed lists it.
-- **d) Online**: `provider: cohere | voyage | jina` with `model` and `api_key_env`; any
+- **Online** (2d): `provider: cohere | voyage | jina` with `model` and `api_key_env`; any
   other service with a compatible rerank endpoint: `provider: tei`, `base_url`.
 
 Measured on a 4-core cloud machine, the default reranker took about 1.5 s per text for
 25 candidates with long descriptions; short entries are much faster. Say "about a
 second per text on a laptop" rather than promising a number.
 
-## 4. AI judge
+### AI judge
 
 ```yaml
 judge:
   enabled: true
-  provider: llama-cpp        # b) default: Qwen3-4B-Instruct-2507 (Q4_K_M), ~2.5 GB, Apache-2.0
+  provider: llama-cpp        # default (2c): Qwen3-4B-Instruct-2507 (Q4_K_M), ~2.5 GB, Apache-2.0
   top_n: 10
   when: always
 ```
 
 Needs `llama-cpp-python` and `huggingface-hub`. On some machines the install compiles
-(a few minutes). Measured on a 4-core cloud machine: about 15 s per text. A recent
-laptop is faster, and a GPU much faster. Tell the user "a few seconds per text".
+(a few minutes). Measured on a 4-core cloud machine: 15 to 30 s per text (longer
+entries with many synonyms are slower). A recent laptop is faster, a GPU much faster.
 The judge only sees texts that no remembered answer or exact name settled, and each
 distinct text once.
 
-- **c) Hugging Face model**: the repository must contain GGUF files. Set `model:
+- **Hugging Face model** (2d): the repository must contain GGUF files. Set `model:
   <org>/<repo>` and `file:` to the file or a glob (`"*Q4_K_M.gguf"`). If the link is a
   model without GGUF files, look for a GGUF version of it (`<name>-GGUF` repositories)
   and confirm it with the user.
-- **d) Model service by URL**:
+- **Model service by URL** (2d):
 
 ```yaml
 judge:
@@ -137,20 +154,21 @@ More candidates: a better chance the right entry is among them, but slower, and 
 extra judge candidate adds about 150 to 250 tokens per call. `top_k` is never asked:
 set it from this table.
 
-## 5. Checked examples
+## 3. Checked examples
 
 Yes: `sample -n 50`, the user corrects `gold_draft.csv`, save as `gold.csv`, then `eval`
 and `tune` (SKILL.md step 4). Fifty examples give a rough figure; 150 to 300 a reliable
-one. Skip: nothing to run; the summary says confidence is estimated.
+one. With a judge, `tune` also checks the judge's confidence on them; until then its
+answers are unsure. Skip: nothing to run; the summary says confidence is estimated.
 
-## 6. Unsure matches
-
-`decision.unsure: keep` (default) or `discard`.
-
-## 7. Confidence bar
+## 4. Confidence bar
 
 `tune --target-precision 0.95` (or 0.90, 0.99). Only after checked examples. Later
 changes: run `tune` again with the new target; nothing else changes.
+
+## 5. Unsure answers
+
+`decision.unsure: keep` (default) or `discard`.
 
 ## Keys and secrets
 
