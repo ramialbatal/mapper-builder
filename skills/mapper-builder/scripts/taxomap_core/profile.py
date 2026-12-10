@@ -19,10 +19,10 @@ MAX_AVG_CHARS = 80  # longer cells are sentences or notes, not names of things
 
 
 def _is_name(value: str) -> bool:
-    """A name is mostly letters: "INV-00123", "2024-01-05" and "+44 20 7946 0958" are not."""
+    """A name is mostly letters: "SKU-001", "2024-01-05" and "+44 20 7946 0958" are not."""
     digits = sum(ch.isdigit() for ch in value)
     letters = sum(ch.isalpha() for ch in value)
-    return letters > 0 and digits <= letters and not _NOT_A_NAME.match(value)
+    return digits < letters and not _NOT_A_NAME.match(value)
 
 
 def profile_columns(records: list[dict[str, Any]], examples: int = 3) -> list[dict[str, Any]]:

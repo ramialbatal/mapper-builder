@@ -122,7 +122,7 @@ class Embedder:
                 self._embed_resilient(texts[:half], side),
                 self._embed_resilient(texts[half:], side),
             ])
-        except (KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise TaxomapError(f"Could not read the embedding provider's response ({exc.__class__.__name__}: {exc}); "
                                "expected one list of numbers per text.") from exc
         if vectors.ndim != 2 or vectors.shape[0] != len(texts):
@@ -342,6 +342,15 @@ _EMBEDDERS = {
     "openai-compatible": OpenAICompatibleEmbedder, "cohere": CohereEmbedder, "gemini": GeminiEmbedder,
     "sentence-transformers": SentenceTransformersEmbedder, "fastembed": FastEmbedEmbedder, "hashing": HashingEmbedder,
 }
+
+
+def settings_changed(cfg: dict[str, Any], built_with: dict[str, Any]) -> bool:
+    """Whether these settings cannot be the ones an index was built with, judged without loading the model.
+
+    A model or size the config leaves empty is the provider's default, which only the loaded model knows.
+    """
+    stated = Embedder(cfg).fingerprint()
+    return any(stated[key] not in (None, value) for key, value in built_with.items() if key in stated)
 
 
 def make_embedder(cfg: dict[str, Any], cache: Cache | None = None) -> Embedder:

@@ -272,11 +272,12 @@ def validate(config: Config) -> None:
     check("retrieval", "metric", _METRICS)
     if data["representation"]["mode"] not in {"single", "multi"}:
         problems.append("representation.mode must be 'single' or 'multi'")
-    known_fields = {"label", "synonyms", "definition", "path"}
-    extra = set(data["representation"]["include"]) - known_fields
-    if extra:
+    include = data["representation"]["include"]
+    if not isinstance(include, list) or not all(isinstance(field, str) for field in include):
+        problems.append(f"representation.include = {include!r}; expected a list of field names")
+    elif extra := set(include) - {"label", "synonyms", "definition", "path"}:
         problems.append(f"representation.include has unknown fields: {sorted(extra)}")
-    if "label" not in data["representation"]["include"]:
+    elif "label" not in include:
         problems.append("representation.include must contain 'label'")
 
     provider = data["embedding"]["provider"]

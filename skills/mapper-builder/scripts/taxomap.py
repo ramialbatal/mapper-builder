@@ -661,6 +661,7 @@ def _live_checks(config: Any, manifest: dict[str, Any] | None, check: Any) -> No
 
 
 def cmd_status(args: argparse.Namespace) -> None:
+    from taxomap_core.embedders import settings_changed
     from taxomap_core.engine import calibration_setup, configured_stages, judge_setup, judge_trust, resolve_thresholds
     from taxomap_core.lexical import Aliases
     from taxomap_core.matcher import required_env
@@ -704,8 +705,8 @@ def cmd_status(args: argparse.Namespace) -> None:
         if taxonomy is not None and rows_fingerprint(taxonomy.rows(
                 config["representation"], config["taxonomy"]["targets"])) != manifest.get("rows_fingerprint"):
             changed.append("the taxonomy or its representation")
-        if built.get("provider") != emb["provider"] or emb["model"] not in (None, built.get("model")):
-            changed.append("the embedding model")
+        if settings_changed(emb, built):
+            changed.append("the embedding settings")
         check("index is current", not changed,
               (" and ".join(changed) + " changed since it was built; run `taxomap.py index`") if changed else "yes")
     else:

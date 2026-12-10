@@ -157,7 +157,7 @@ Blocks: `references/matching-strategies.md`.
 | `min_margin` | `null` | Required gap between the first and second candidate for a confident match |
 | `without_examples` | `estimate` | Before `tune` has run: `estimate` accepts a match when embedding search, keyword search and the reranker (if on) all rank it first with a clear lead (flag `estimated`); `review` accepts nothing beyond aliases and exact matches |
 | `estimate_min_gap` | `null` | The lead over the runner-up that `estimate` needs. `null` uses the value measured for the default models; other models then get no estimate unless you set one |
-| `unsure` | `keep` | Rows that are not confident: `keep` writes the best guess and score (marked unsure); `discard` writes no guess, so the row stays unmatched |
+| `unsure` | `keep` | Rows that are not confident: `keep` writes the best guess and score (marked unsure); `discard` writes no guess, so the row stays unmatched (the review queue still lists it, to check) |
 
 Leave these `null` and let `taxomap.py tune` write `calibration.json`. Values set here
 override that file and are trusted as given, so set them only deliberately.

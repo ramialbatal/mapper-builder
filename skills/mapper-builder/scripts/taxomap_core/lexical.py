@@ -175,10 +175,11 @@ def learn(rows: list[dict[str, str]], decisions: list[tuple[str, str, str]], by_
 
     One text with one answer becomes a text-wide alias. One text with several answers is told
     apart by its context, so each answer is remembered for its own context only: a text-wide
-    alias would repeat one of them everywhere.
+    alias would repeat one of them everywhere. A text told apart once stays that way.
     """
     general = {match_key(r["text"]): r for r in rows if not r["context"]}
     specific = {(match_key(r["text"]), match_key(r["context"])): r for r in rows if r["context"]}
+    already_split = {text for text, _ in specific}
     by_text: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
     for text, context, target in decisions:
         by_text[match_key(text)].append((text, context, target))
@@ -196,7 +197,7 @@ def learn(rows: list[dict[str, str]], decisions: list[tuple[str, str, str]], by_
         with_context = [row for row in group if row[1]]
         contradicts_memory = key in general and any(target != general[key]["concept_id"] for _, _, target in with_context)
         per_context = bool(with_context) and (by_context or len({target for _, _, target in group}) > 1
-                                              or contradicts_memory)
+                                              or contradicts_memory or key in already_split)
         if per_context and not by_context:
             split.append(group[0][0])
         text_wide = {target for _, context, target in group if not (per_context and context)}

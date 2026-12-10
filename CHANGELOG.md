@@ -38,6 +38,14 @@ corner cases and unusual flows. Nothing changes in how a mapper is built or call
 - `sample` and `audit` refuse to overwrite a file that already holds a person's
   answers unless `--force` is given. A mistyped column name is an error everywhere.
 - The cache is skipped, with a warning, when its folder cannot be written.
+- `learn` updates the answer of a text in its context when that text is already told
+  apart by context (the correction used to be stored text-wide and never win).
+- `status` reports an index as out of date when any embedding setting changed (size,
+  prefixes), not only the model.
+- `.env`: a quoted value followed by a comment is read without its quotes.
+- A `representation.include` that is not a list, and an embedding response of an
+  unexpected shape, give a clear message instead of a Python error.
+- `profile` no longer suggests columns of short codes such as `SKU-001`.
 
 ### Changed
 

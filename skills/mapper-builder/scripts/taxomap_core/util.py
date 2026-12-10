@@ -184,8 +184,9 @@ def load_dotenv(path: Path) -> list[str]:
             line = line[len("export ") :]
         key, _, value = line.partition("=")
         key, value = key.strip(), value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
+        closing = value.find(value[0], 1) if value[:1] in ("'", '"') else -1
+        if closing > 0:
+            value = value[1:closing]  # KEY="abc # kept"  # a note
         else:
             value = value.split(" #")[0].rstrip()  # KEY=abc  # a note
         if key and key not in os.environ:
